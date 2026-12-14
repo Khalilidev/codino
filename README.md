@@ -103,8 +103,6 @@ MIT — see [`codino-ai/LICENSE`](./codino-ai/LICENSE).
 
 ## Author
 
-Designed and developed by **Narges Eydani** (نرگس عیدانی).
-
 <div dir="rtl">
 
 ### درباره‌ی Codino
