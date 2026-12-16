@@ -1,9 +1,9 @@
 # Python cache
-__pycache__/
+pycache/
 *.py[cod]
 *$py.class
 
-# Virtual environments
+# Virtual Environment
 venv/
 .venv/
 env/
@@ -14,27 +14,23 @@ ENV/
 .env.*
 !.env.example
 
-# Generated question files
-codino-ai/data/html_files/*.html
-!codino-ai/data/html_files/.gitkeep
-
-# IDEs and editors
+# IDEs and Editors
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# OS files
+# OS generated files
 .DS_Store
 Thumbs.db
 
-# Distribution / packaging
+# Distribution / Packaging
 build/
 dist/
 *.egg-info/
 .eggs/
 
-# Testing and coverage
+# Testing and Coverage
 .pytest_cache/
 .coverage
 .coverage.*
@@ -47,7 +43,7 @@ htmlcov/
 .pyright/
 .ruff_cache/
 
-# Jupyter
+# Jupyter Notebook
 .ipynb_checkpoints/
 
 # Logs
@@ -77,3 +73,4 @@ local_settings.py
 # Data files
 data/raw/
 data/processed/
+data/
