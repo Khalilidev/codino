@@ -1,10 +1,12 @@
-"""Codino flowchart question-generation FastAPI service.
+"""Codino question-generation FastAPI service.
 
 Wraps the five-agent HTML pipeline in ``ai/html_generator.py`` so the admin
-panel can request flowchart HTML questions with a single query string:
+panel can request one or more HTML questions with a single HTTP call:
 
     POST /v1/questions
-    { "query": "۲ سؤال فلوچارت با سطح متوسط در مبحث حلقه‌ها بساز" }
+    { "prompt": "...", "count": 2, "difficulty": "medium", "topic": "آرایه" }
+
+The model key stays on this server; the static site never sees it.
 """
 from __future__ import annotations
 
@@ -25,9 +27,11 @@ AI_DIR = SERVICE_ROOT / "ai"
 HTML_DIR = SERVICE_ROOT / "data" / "html_files"
 sys.path.insert(0, str(AI_DIR))
 
+# Load the service .env regardless of the current working directory, so
+# ``uvicorn app.main:app`` also works when launched from a parent folder.
 load_dotenv(SERVICE_ROOT / ".env")
 
-from html_generator import generate_flowchart_html_async  # noqa: E402
+from html_generator import generate_html_questions_async  # noqa: E402
 
 from . import __version__  # noqa: E402
 from .schemas import (  # noqa: E402
@@ -44,21 +48,18 @@ logging.basicConfig(
 )
 
 POINTS = {"easy": 10, "medium": 20, "hard": 30}
+MAX_QUESTIONS = max(1, min(5, int(os.getenv("CODINO_MAX_QUESTIONS", "5") or 5)))
 TOKEN = (os.getenv("CODINO_QUESTION_TOKEN") or "").strip()
 
 app = FastAPI(
     title="Codino Question API",
     version=__version__,
-    description="سرویس تولید سؤال فلوچارت HTML برای پنل مدیریت Codino.",
+    description="سرویس تولید سؤال HTML برای پنل مدیریت Codino.",
     docs_url="/docs",
     redoc_url=None,
 )
 
-_origins = [
-    item.strip()
-    for item in os.getenv("CODINO_CORS_ORIGINS", "*").split(",")
-    if item.strip()
-]
+_origins = [item.strip() for item in os.getenv("CODINO_CORS_ORIGINS", "*").split(",") if item.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins or ["*"],
@@ -72,11 +73,10 @@ app.add_middleware(
 
 
 def _configured() -> bool:
-    """True when all required model connection settings are present."""
+    """True when the model connection settings are present."""
     return bool(
         (os.getenv("API_KEY") or "").strip()
         and (os.getenv("BASE_URL") or "").strip()
-        and (os.getenv("QUERY_ANALYZER_MODEL") or "").strip()
         and (os.getenv("QUESTION_GENERATOR_MODEL") or "").strip()
         and (os.getenv("QUESTION_VALIDATOR_MODEL") or "").strip()
     )
@@ -106,23 +106,42 @@ async def root() -> dict[str, object]:
 
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
 async def health() -> HealthResponse:
-    return HealthResponse(configured=_configured())
+    return HealthResponse(
+        configured=_configured(),
+        max_questions=MAX_QUESTIONS,
+    )
 
 
 @app.post(
     "/v1/questions",
     response_model=GenerateResponse,
     tags=["questions"],
-    summary="تولید سؤال فلوچارت HTML از روی کوئری متنی",
+    summary="تولید سؤال HTML برای پنل مدیریت",
 )
 async def create_questions(payload: GenerateRequest, request: Request) -> GenerateResponse:
     _check_token(request)
 
-    query_text = payload.query.strip()
-    logger.info("generate flowchart request: query=%r", query_text[:150])
+    if payload.count > MAX_QUESTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"حداکثر {MAX_QUESTIONS} سؤال در هر درخواست مجاز است.",
+        )
+
+    logger.info(
+        "generate request: count=%s difficulty=%s topic=%r prompt=%r",
+        payload.count,
+        payload.difficulty,
+        payload.topic,
+        payload.prompt[:120],
+    )
 
     try:
-        items = await generate_flowchart_html_async(query=query_text)
+        items = await generate_html_questions_async(
+            prompt=payload.prompt,
+            count=payload.count,
+            difficulty=payload.difficulty,
+            topic=payload.topic,
+        )
     except ValueError as exc:
         logger.warning("invalid generation request: %s", exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -135,8 +154,8 @@ async def create_questions(payload: GenerateRequest, request: Request) -> Genera
 
     questions: list[GeneratedQuestion] = []
     for item in items:
-        difficulty = item.get("difficulty") or "medium"
-        topic = (item.get("topic") or "").strip()
+        difficulty = item.get("difficulty") or payload.difficulty
+        topic = (item.get("topic") or payload.topic or "").strip()
         tags = [str(tag) for tag in (item.get("tags") or [])][:6]
         topics = [topic] if topic else []
         for tag in tags:
@@ -145,7 +164,7 @@ async def create_questions(payload: GenerateRequest, request: Request) -> Genera
         questions.append(
             GeneratedQuestion(
                 id=str(item.get("id") or ""),
-                title=str(item.get("title") or "سؤال فلوچارت تولیدشده"),
+                title=str(item.get("title") or "سؤال تولیدشده"),
                 html=str(item.get("html") or ""),
                 difficulty=difficulty if difficulty in POINTS else "medium",
                 topic=topic,

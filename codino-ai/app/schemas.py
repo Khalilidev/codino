@@ -3,23 +3,22 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import BaseModel, Field
 
 DifficultyLevel = Literal["easy", "medium", "hard"]
 
 
 class GenerateRequest(BaseModel):
-    """Single natural-language flowchart query sent by the Codino admin panel."""
+    """Form values sent by the Codino admin panel."""
 
-    query: str = Field(
-        min_length=5,
-        max_length=2000,
-        validation_alias=AliasChoices("query", "prompt"),
-    )
+    prompt: str = Field(min_length=10, max_length=4000)
+    count: int = Field(default=1, ge=1, le=5)
+    difficulty: DifficultyLevel = "medium"
+    topic: str = Field(default="", max_length=120)
 
 
 class GeneratedQuestion(BaseModel):
-    """A single standalone HTML flowchart question ready for admin review."""
+    """A single standalone HTML question ready for admin review."""
 
     id: str
     title: str
@@ -47,3 +46,4 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "codino-ai"
     configured: bool
+    max_questions: int
