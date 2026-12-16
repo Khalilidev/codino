@@ -1105,6 +1105,7 @@ ${q.stderr}`).join(`
 
       <div class="dash-grid">
         <div>
+          ${[...a.values()].some(l=>l.generated)?`<div class="card dash-card" id="dash-ai"><h3>${p("sparkles")} سؤال‌های هوش مصنوعی</h3>${[...a.values()].filter(l=>l.generated).map(l=>`<div class="bookmark-mini"><span class="tl-ico">${p("sparkles")}</span><a href="${ie(l.id)}">${h(l.title)}</a><span class="tag">${h(l.difficulty_label)}</span></div>`).join("")}</div>`:""}
           <div class="card dash-card">
             <h3>${p("chart")} پیشرفت فصل‌ها <span class="spacer"></span><a href="#/path" style="font-size:.76rem;font-weight:600">مسیر کامل ${p("chevronLeft")}</a></h3>
             ${Cr(t.chapters)}
