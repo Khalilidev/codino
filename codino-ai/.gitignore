@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/html_files/*.html
+!data/html_files/.gitkeep
+server.out.log
+server.err.log
+_test_*.py
