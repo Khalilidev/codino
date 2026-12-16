@@ -1,207 +1,202 @@
-"""Codino AI API — a standalone FastAPI service for the Codino tutor.
+"""Codino question-generation FastAPI service.
 
-Run locally:
-    uvicorn app.main:app --reload --port 8000
+Wraps the five-agent HTML pipeline in ``ai/html_generator.py`` so the admin
+panel can request one or more HTML questions with a single HTTP call:
 
-The service is stateless: it forwards a prepared, safety-minded prompt to an
-OpenAI-compatible model and returns the answer. The model key never leaves
-the server.
+    POST /v1/questions
+    { "prompt": "...", "count": 2, "difficulty": "medium", "topic": "آرایه" }
+
+The model key stays on this server; the static site never sees it.
 """
 from __future__ import annotations
 
 import hmac
 import logging
-from typing import Any
+import os
+import sys
+from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
+import uvicorn
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse
 
-from . import __version__
-from .config import Settings, get_settings
-from .prompts import build_system_prompt, trim_history
-from .providers.base import (
-    AIProvider,
-    ProviderError,
-    ProviderHTTPError,
-    ProviderTimeoutError,
+SERVICE_ROOT = Path(__file__).resolve().parent.parent
+AI_DIR = SERVICE_ROOT / "ai"
+HTML_DIR = SERVICE_ROOT / "data" / "html_files"
+sys.path.insert(0, str(AI_DIR))
+
+# Load the service .env regardless of the current working directory, so
+# ``uvicorn app.main:app`` also works when launched from a parent folder.
+load_dotenv(SERVICE_ROOT / ".env")
+
+from html_generator import generate_html_questions_async  # noqa: E402
+
+from . import __version__  # noqa: E402
+from .schemas import (  # noqa: E402
+    GenerateRequest,
+    GenerateResponse,
+    GeneratedQuestion,
+    HealthResponse,
 )
-from .providers.openai_compatible import OpenAICompatibleProvider
-from .rate_limit import RateLimiter
-from .schemas import ChatRequest, ChatResponse, ErrorResponse, HealthResponse, Usage
 
-logger = logging.getLogger("codino_ai")
+logger = logging.getLogger("codino_questions")
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
-ERROR_RESPONSES = {
-    401: {"model": ErrorResponse, "description": "توکن دسترسی نامعتبر است."},
-    422: {"model": ErrorResponse, "description": "درخواست نامعتبر است."},
-    429: {"model": ErrorResponse, "description": "تعداد درخواست‌ها زیاد است."},
-    502: {"model": ErrorResponse, "description": "خطا در سرویس هوش مصنوعی."},
-    503: {"model": ErrorResponse, "description": "دستیار فعال نیست."},
-    504: {"model": ErrorResponse, "description": "پاسخ سرویس هوش مصنوعی طول کشید."},
-}
+POINTS = {"easy": 10, "medium": 20, "hard": 30}
+MAX_QUESTIONS = max(1, min(5, int(os.getenv("CODINO_MAX_QUESTIONS", "5") or 5)))
+TOKEN = (os.getenv("CODINO_QUESTION_TOKEN") or "").strip()
+
+app = FastAPI(
+    title="Codino Question API",
+    version=__version__,
+    description="سرویس تولید سؤال HTML برای پنل مدیریت Codino.",
+    docs_url="/docs",
+    redoc_url=None,
+)
+
+_origins = [item.strip() for item in os.getenv("CODINO_CORS_ORIGINS", "*").split(",") if item.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins or ["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=["Content-Length"],
+    max_age=600,
+    allow_private_network=True,
+)
 
 
-def _error(
-    status_code: int,
-    code: str,
-    message: str,
-    headers: dict[str, str] | None = None,
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": message, "code": code},
-        headers=headers,
+def _configured() -> bool:
+    """True when the model connection settings are present."""
+    return bool(
+        (os.getenv("API_KEY") or "").strip()
+        and (os.getenv("BASE_URL") or "").strip()
+        and (os.getenv("QUESTION_GENERATOR_MODEL") or "").strip()
+        and (os.getenv("QUESTION_VALIDATOR_MODEL") or "").strip()
     )
 
 
-def _client_key(request: Request, trust_proxy: bool) -> str:
-    if trust_proxy:
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
-        if hops:
-            # The right-most hop is the address added by the trusted proxy;
-            # earlier hops may have been supplied by the client.
-            return hops[-1]
-    return request.client.host if request.client else "unknown"
+def _check_token(request: Request) -> None:
+    if not TOKEN:
+        return
+    supplied = request.headers.get("X-Codino-Token", "")
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip() or supplied
+    if not supplied or not hmac.compare_digest(supplied, TOKEN):
+        raise HTTPException(status_code=401, detail="توکن دسترسی سرویس درست نیست.")
 
 
-def create_app(settings: Settings | None = None, provider: AIProvider | None = None) -> FastAPI:
-    settings = settings or get_settings()
+@app.get("/", tags=["meta"])
+async def root() -> dict[str, object]:
+    return {
+        "name": "Codino Question API",
+        "version": __version__,
+        "endpoint": "POST /v1/questions",
+        "docs": "/docs",
+        "health": "/health",
+    }
 
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+
+@app.get("/health", response_model=HealthResponse, tags=["meta"])
+async def health() -> HealthResponse:
+    return HealthResponse(
+        configured=_configured(),
+        max_questions=MAX_QUESTIONS,
     )
 
-    if provider is None and settings.ai_enabled:
-        provider = OpenAICompatibleProvider(
-            base_url=settings.ai_base_url,
-            api_key=settings.ai_api_key,
-            model=settings.ai_model,
-            timeout=settings.ai_timeout,
+
+@app.post(
+    "/v1/questions",
+    response_model=GenerateResponse,
+    tags=["questions"],
+    summary="تولید سؤال HTML برای پنل مدیریت",
+)
+async def create_questions(payload: GenerateRequest, request: Request) -> GenerateResponse:
+    _check_token(request)
+
+    if payload.count > MAX_QUESTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"حداکثر {MAX_QUESTIONS} سؤال در هر درخواست مجاز است.",
         )
 
-    app = FastAPI(
-        title="Codino AI API",
-        version=__version__,
-        description="سرویس مستقل دستیار آموزشی Codino؛ سازگار با هر مدل OpenAI-compatible.",
-        docs_url="/docs",
-        redoc_url=None,
-        openapi_url="/openapi.json",
-    )
-    app.state.settings = settings
-    app.state.provider = provider
-    app.state.limiter = RateLimiter(
-        limit=settings.rate_limit_requests,
-        window=settings.rate_limit_window,
+    logger.info(
+        "generate request: count=%s difficulty=%s topic=%r prompt=%r",
+        payload.count,
+        payload.difficulty,
+        payload.topic,
+        payload.prompt[:120],
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Codino-Token"],
-        max_age=600,
-    )
-
-    @app.exception_handler(RequestValidationError)
-    async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-        logger.info("request validation failed on %s", request.url.path)
-        return _error(
-            422,
-            "validation_error",
-            "درخواست نامعتبر است. متن پیام و ساختار آن را بررسی کنید.",
+    try:
+        items = await generate_html_questions_async(
+            prompt=payload.prompt,
+            count=payload.count,
+            difficulty=payload.difficulty,
+            topic=payload.topic,
         )
+    except ValueError as exc:
+        logger.warning("invalid generation request: %s", exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # pragma: no cover - provider/network failures
+        logger.exception("question generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"تولید سؤال ناموفق بود: {exc}",
+        ) from exc
 
-    @app.get("/", tags=["meta"], summary="معرفی سرویس")
-    async def root() -> dict[str, Any]:
-        return {
-            "name": "Codino AI API",
-            "version": __version__,
-            "ai_enabled": app.state.provider is not None,
-            "docs": "/docs",
-            "health": "/health",
-            "chat": "POST /v1/chat",
-        }
-
-    @app.get("/health", response_model=HealthResponse, tags=["meta"], summary="سلامت سرویس")
-    async def health() -> HealthResponse:
-        active: AIProvider | None = app.state.provider
-        return HealthResponse(
-            status="ok",
-            ai_enabled=active is not None,
-            provider=active.name if active is not None else None,
-            model=active.model if active is not None else None,
-        )
-
-    @app.post(
-        "/v1/chat",
-        response_model=ChatResponse,
-        responses=ERROR_RESPONSES,
-        tags=["chat"],
-        summary="گفت‌وگو با دستیار",
-    )
-    async def chat(payload: ChatRequest, request: Request) -> Any:
-        if settings.client_token:
-            supplied = request.headers.get("X-Codino-Token", "")
-            if not supplied or not hmac.compare_digest(supplied, settings.client_token):
-                return _error(401, "unauthorized", "توکن دسترسی ارسال نشده یا درست نیست.")
-
-        client_key = _client_key(request, settings.trust_proxy)
-        retry_after = app.state.limiter.hit(client_key)
-        if retry_after is not None:
-            return _error(
-                429,
-                "rate_limited",
-                "تعداد درخواست‌ها زیاد است؛ کمی صبر کنید و دوباره تلاش کنید.",
-                headers={"Retry-After": str(retry_after)},
+    questions: list[GeneratedQuestion] = []
+    for item in items:
+        difficulty = item.get("difficulty") or payload.difficulty
+        topic = (item.get("topic") or payload.topic or "").strip()
+        tags = [str(tag) for tag in (item.get("tags") or [])][:6]
+        topics = [topic] if topic else []
+        for tag in tags:
+            if tag and tag not in topics:
+                topics.append(tag)
+        questions.append(
+            GeneratedQuestion(
+                id=str(item.get("id") or ""),
+                title=str(item.get("title") or "سؤال تولیدشده"),
+                html=str(item.get("html") or ""),
+                difficulty=difficulty if difficulty in POINTS else "medium",
+                topic=topic,
+                tags=tags,
+                topics=topics,
+                points=POINTS.get(difficulty, 20),
+                filename=item.get("filename"),
+                created_at=item.get("created_at"),
             )
+        )
 
-        active: AIProvider | None = app.state.provider
-        if active is None:
-            return _error(503, "ai_disabled", "دستیار هوش مصنوعی در این نسخه فعال نیست.")
+    if not questions:
+        raise HTTPException(status_code=502, detail="هیچ سؤال معتبری تولید نشد؛ دوباره تلاش کنید.")
 
-        if payload.messages[-1].role != "user":
-            return _error(422, "validation_error", "آخرین پیام گفت‌وگو باید از طرف کاربر باشد.")
-
-        system_prompt = build_system_prompt(payload.mode, payload.context)
-        history = trim_history([message.model_dump() for message in payload.messages])
-        messages = [{"role": "system", "content": system_prompt}, *history]
-
-        try:
-            result = await active.complete(
-                messages,
-                max_tokens=settings.ai_max_tokens,
-                temperature=settings.ai_temperature,
-            )
-        except ProviderTimeoutError:
-            logger.warning("provider timeout model=%s", active.model)
-            return _error(504, "ai_timeout", "پاسخ دستیار طول کشید؛ لطفاً دوباره تلاش کنید.")
-        except ProviderHTTPError as exc:
-            logger.warning("provider HTTP error status=%s detail=%s", exc.status_code, exc.message)
-            if exc.status_code == 429:
-                return _error(503, "ai_busy", "دستیار کمی شلوغ است؛ لطفاً چند لحظه بعد دوباره تلاش کنید.")
-            if exc.status_code in (401, 403):
-                return _error(502, "ai_auth", "اتصال دستیار به سرویس هوش مصنوعی برقرار نشد.")
-            return _error(502, "ai_error", "سرویس هوش مصنوعی پاسخ نداد؛ لطفاً دوباره تلاش کنید.")
-        except ProviderError as exc:
-            logger.warning("provider failure: %s", exc)
-            logger.debug("provider failure detail", exc_info=True)
-            return _error(502, "ai_error", "سرویس هوش مصنوعی پاسخ نداد؛ لطفاً دوباره تلاش کنید.")
-
-        usage = Usage(**result.usage) if result.usage else None
-        return ChatResponse(reply=result.reply, model=result.model, mode=payload.mode, usage=usage)
-
-    return app
+    return GenerateResponse(questions=questions, count=len(questions))
 
 
-app = create_app()
+@app.get("/v1/questions/files/{filename}", tags=["questions"], summary="دانلود HTML تولیدشده")
+async def download_file(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.endswith(".html"):
+        raise HTTPException(status_code=400, detail="نام فایل نامعتبر است.")
+    path = HTML_DIR / safe_name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="فایل پیدا نشد.")
+    return FileResponse(path, media_type="text/html; charset=utf-8", filename=safe_name)
 
 
 if __name__ == "__main__":  # pragma: no cover
-    import uvicorn
-
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run(
+        "app.main:app",
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8000")),
+        reload=False,
+    )

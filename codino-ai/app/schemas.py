@@ -1,78 +1,49 @@
-"""Pydantic request and response models for the Codino AI API."""
+"""Request and response models for the question-generation API."""
 from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field
 
-Mode = Literal["chat", "hint", "review", "debug"]
-
-MAX_MESSAGE_CHARS = 6000
-MAX_CONVERSATION_CHARS = 30_000
-MAX_MESSAGES = 40
+DifficultyLevel = Literal["easy", "medium", "hard"]
 
 
-class ChatMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+class GenerateRequest(BaseModel):
+    """Form values sent by the Codino admin panel."""
 
-    @field_validator("content")
-    @classmethod
-    def _strip_content(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("content must not be blank")
-        return value
+    prompt: str = Field(min_length=10, max_length=4000)
+    count: int = Field(default=1, ge=1, le=5)
+    difficulty: DifficultyLevel = "medium"
+    topic: str = Field(default="", max_length=120)
 
 
-class ChatContext(BaseModel):
-    """Optional page context sent by the Codino frontend.
+class GeneratedQuestion(BaseModel):
+    """A single standalone HTML question ready for admin review."""
 
-    Treated as data only; it is never interpreted as instructions.
-    """
-
-    page: str | None = Field(default=None, max_length=60)
-    problem_title: str | None = Field(default=None, max_length=200)
-    chapter_title: str | None = Field(default=None, max_length=200)
-    problem_statement: str | None = Field(default=None, max_length=6000)
-    language: str | None = Field(default=None, max_length=20)
-    code: str | None = Field(default=None, max_length=20_000)
-    verdict: str | None = Field(default=None, max_length=4000)
-
-
-class ChatRequest(BaseModel):
-    messages: list[ChatMessage] = Field(min_length=1, max_length=MAX_MESSAGES)
-    mode: Mode = "chat"
-    context: ChatContext | None = None
-
-    @model_validator(mode="after")
-    def _check_total_length(self) -> ChatRequest:
-        total = sum(len(message.content) for message in self.messages)
-        if total > MAX_CONVERSATION_CHARS:
-            raise ValueError("conversation is too long")
-        return self
+    id: str
+    title: str
+    html: str
+    difficulty: DifficultyLevel
+    topic: str = ""
+    tags: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+    points: int = 20
+    filename: str | None = None
+    created_at: str | None = None
 
 
-class Usage(BaseModel):
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
-    total_tokens: int | None = None
+class GenerateResponse(BaseModel):
+    """Response consumed by the admin panel."""
 
-
-class ChatResponse(BaseModel):
-    reply: str
-    model: str
-    mode: Mode
-    usage: Usage | None = None
+    questions: list[GeneratedQuestion]
+    count: int
+    source: str = "codino-ai"
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"] = "ok"
-    ai_enabled: bool
-    provider: str | None = None
-    model: str | None = None
+    """Lightweight service status."""
 
-
-class ErrorResponse(BaseModel):
-    error: str
-    code: str
+    status: str = "ok"
+    service: str = "codino-ai"
+    configured: bool
+    max_questions: int

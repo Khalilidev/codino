@@ -3,7 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Virtual Environment
+# Virtual environments
 venv/
 .venv/
 env/
@@ -14,23 +14,27 @@ ENV/
 .env.*
 !.env.example
 
-# IDEs and Editors
+# Generated question files
+codino-ai/data/html_files/*.html
+!codino-ai/data/html_files/.gitkeep
+
+# IDEs and editors
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# OS generated files
+# OS files
 .DS_Store
 Thumbs.db
 
-# Distribution / Packaging
+# Distribution / packaging
 build/
 dist/
 *.egg-info/
 .eggs/
 
-# Testing and Coverage
+# Testing and coverage
 .pytest_cache/
 .coverage
 .coverage.*
@@ -43,7 +47,7 @@ htmlcov/
 .pyright/
 .ruff_cache/
 
-# Jupyter Notebook
+# Jupyter
 .ipynb_checkpoints/
 
 # Logs
