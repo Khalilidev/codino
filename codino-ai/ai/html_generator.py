@@ -928,7 +928,8 @@ async def generate_flowchart_html_async(query: str) -> list[dict]:
 
         if not analysis.is_valid or not analysis.topic:
             raise ValueError(
-                f"Invalid query: {analysis.reason or 'Required parameters are missing.'}"
+                analysis.reason
+                or "درخواست معتبر نیست؛ لطفاً تعداد سؤال، سطح دشواری و مبحث را در متن مشخص کنید."
             )
 
         print(f"Query is valid! Topic: {analysis.topic} | Total: {analysis.total_questions}")
@@ -1038,7 +1039,7 @@ async def generate_html_questions_async(
         ValueError: If settings are missing or the input is invalid.
         RuntimeError: If every generation task fails.
     """
-    safe_count = max(1, min(5, int(count or 1)))
+    safe_count = max(1, int(count or 1))
     safe_difficulty: DifficultyLevel = (
         difficulty if difficulty in ("easy", "medium", "hard") else "medium"
     )
