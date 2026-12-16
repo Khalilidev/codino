@@ -1,0 +1,36 @@
+name: codino
+services:
+  app:
+    build:
+      context: .
+      dockerfile: codino-ai/Dockerfile
+    environment:
+      CODINO_ORIGIN: ${CODINO_SITE:?Run configure first}
+    restart: unless-stopped
+    init: true
+    volumes:
+      - state:/state
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      CODINO_HOST: ${CODINO_HOST:?Run configure first}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.codino:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  state:
+  certificates:
+  caddy_config:

@@ -1,4 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "outputDirectory": "Codino"
+  "outputDirectory": "Codino",
+  "rewrites": [
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/studio/:id",
+      "destination": "/studio.html"
+    }
+  ]
 }
