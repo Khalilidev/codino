@@ -1,0 +1,17 @@
+**
+!Codino/
+!Codino/index.html
+!Codino/studio.html
+!Codino/js/
+!Codino/js/*.js
+!Codino/css/
+!Codino/css/*.css
+!Codino/assets/
+!Codino/assets/fonts/
+!Codino/assets/fonts/Vazirmatn.woff2
+!codino-ai/
+!codino-ai/requirements.txt
+!codino-ai/tested-versions.txt
+!codino-ai/app/
+!codino-ai/app/*.py
+!codino-ai/app/seed.json

@@ -1,118 +1,221 @@
 # Codino
 
-**Codino** — an interactive Persian platform for learning programming fundamentals, with lessons, exercises, a graphical flowchart workshop, and AI-generated HTML questions reviewed by an admin.
+Codino یک محیط آموزشی برای یادگیری الگوریتم و برنامه‌نویسی است. کاربر
+می‌تواند مباحث و تمرین‌ها را ببیند و مدیر محتوای آموزشی را مدیریت کند.
 
-> The interface and learning content are in Persian (RTL). The static site runs entirely in the browser; AI question generation optionally calls the local FastAPI service in `codino-ai/`.
+> **وضعیت مهم پروژه:** محیط کدنویسی و منطق کامپایلر/اجرای C++ هنوز کامل
+> نیست و بخشی از آن آزمایشی و نیمه‌تمام است. فعلاً برای ارزیابی رسمی یا
+> نمره‌دهی قابل اتکا نیست.
 
-## What's inside
+## راه‌اندازی سریع برای دیدن سایت
 
-| Folder / file | What it is | How to use |
-|---|---|---|
-| [`Codino/`](./Codino) | Self-contained static learning site | Open `Codino/index.html` in a browser |
-| [`codino-standalone.html`](./codino-standalone.html) | The whole site in a single file | Double-click it |
-| [`codino-ai/`](./codino-ai) | FastAPI question-generation service used by the admin panel | Run `codino-ai/run.bat` (optional) |
+### پیش‌نیاز
 
-## Features
+-   Python نصب باشد.
+-   یک مرورگر به‌روز داشته باشید.
 
-- **11 chapters** covering programming fundamentals, from flowcharts to data structures
-- **94 coding exercises** plus a **6-exercise graphical flowchart workshop**
-- Persian RTL interface with light/dark themes and a friendly mascot guide
-- **Code execution and automatic judging inside the browser** — Python via Skulpt, C++ via JSCPP
-- **VS Code style editor**: syntax colours, line numbers, smart Tab/Shift+Tab, auto indent, auto-closing brackets, word suggestions (Enter/Tab or Ctrl+Space) and status bar
-- Coloured sample input/output, stdin box and program output
-- Flowchart editor with rule-based evaluation and attempt history
-- Progress, bookmarks and drafts are kept in the browser
-- **AI question generation in the admin panel**: a five-agent FastAPI pipeline writes complete interactive HTML questions from a prompt, question count, difficulty and topic; approved questions appear in the student problem bank
-- Generated HTML runs inside a sandboxed iframe, follows the site theme, and falls back to a fully local generator when the service is offline
+### اجرای فرانت‌اند
 
-> C++ in the browser covers the basics: STL containers, `string`, `struct`, references and `new` are limited. Every exercise can also be solved in Python.
+در ترمینال، از ریشه پروژه:
 
-## Quick start
-
-### 1. Open the static site
-
-No installation, build step or server is needed:
-
-```powershell
-start Codino/index.html
+``` bash
+cd Codino
+python -m http.server 5500
 ```
 
-Or simply double-click `Codino/index.html`.
+سپس در مرورگر باز کنید:
 
-### 2. Run the question-generation service (optional)
-
-Python 3.11+ is required.
-
-```powershell
-cd codino-ai
-.\run.bat
+``` text
+http://localhost:5500
 ```
 
-Or manually:
+برای توقف سرور `Ctrl + C` را بزنید.
 
-```powershell
+### اجرای بک‌اند
+
+برای قابلیت‌هایی که به API نیاز دارند، یک ترمینال دیگر باز کنید:
+
+``` bash
 cd codino-ai
 python -m venv .venv
-.venv\Scripts\activate
+```
+
+فعال‌سازی محیط مجازی در Linux/macOS:
+
+``` bash
+source .venv/bin/activate
+```
+
+فعال‌سازی در Windows PowerShell:
+
+``` powershell
+.venv\Scripts\Activate.ps1
+```
+
+نصب وابستگی‌ها و اجرای سرویس:
+
+``` bash
 pip install -r requirements.txt
-copy .env.example .env
-# edit .env: API_KEY, BASE_URL and the four model names
-uvicorn app.main:app --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The panel connects to <http://127.0.0.1:8000/v1/questions> by default and shows the service status. If the service is not running, the panel keeps working with the offline generator built into the site.
+سرویس سلامت:
 
-Interactive API docs: <http://127.0.0.1:8000/docs>
-
-## Admin panel
-
-Open `#/admin` and enter the panel password (default: `codino-admin`). From there you can write a prompt, set the number of questions, difficulty and topic, preview the generated HTML, and publish approved questions into «سؤال‌های هوش مصنوعی» in the problem bank.
-
-> In the static build, generated questions are stored in that browser's `localStorage`; other visitors do not see them. The password is also checked in the browser, so it prevents casual access rather than protecting sensitive data.
-
-## Project structure
-
-```text
-.
-├── Codino/                  # static site (open index.html)
-│   ├── index.html
-│   ├── css/app.css
-│   ├── js/app.js
-│   ├── js/data.js
-│   ├── vendor/skulpt/       # Python interpreter (offline judge)
-│   └── assets/fonts/
-├── codino-standalone.html   # single-file version of the same site
-├── codino-ai/               # FastAPI question-generation service
-│   ├── ai/                  # five-agent pipeline + HTML template
-│   ├── app/                 # FastAPI app and schemas
-│   ├── data/html_files/     # generated HTML output
-│   ├── run.bat
-│   ├── Dockerfile
-│   └── README.md
-├── LICENSE
-└── vercel.json
+``` text
+http://127.0.0.1:8000/health
 ```
 
-## Security
+مستندات API:
 
-- The model API key stays server-side only, in `codino-ai/.env`.
-- `codino-ai/.env` is git-ignored; use `.env.example` as a template.
-- The static site never stores or exposes an API key.
-- Set `CODINO_QUESTION_TOKEN` to require a bearer token from the panel, and narrow `CODINO_CORS_ORIGINS` if needed.
-- The admin panel is password-gated. The offline build checks that password in the browser only, so it prevents casual access, not a determined attacker.
+``` text
+http://127.0.0.1:8000/docs
+```
 
-## License
+برای تولید سؤال با هوش مصنوعی باید فایل `.env` در پوشه `codino-ai` ساخته
+شود و تنظیمات ارائه‌دهنده مدل در آن قرار بگیرد. جزئیات و نمونه متغیرها در
+`DEPLOY_FA.md` آمده است.
 
-MIT — see [`LICENSE`](./LICENSE).
+------------------------------------------------------------------------
 
-## Author
+# راهنمای کاربر
 
-Designed and developed by **Narges Eydani** (نرگس عیدانی).
+## ۱. ورود به سایت
 
-<div dir="rtl">
+صفحه اصلی را باز کنید و از قسمت حساب کاربری، در صورت فعال بودن قابلیت
+حساب، ثبت‌نام یا ورود را انجام دهید. اطلاعات ورود خود را در اختیار دیگران
+قرار ندهید.
 
-### درباره‌ی Codino
+## ۲. مسیر یادگیری
 
-کدینو یک مسیر یادگیری فارسی برای برنامه‌نویسی، از فلوچارت تا ساختمان داده است: درس‌نامه، تمرین، کارگاه فلوچارت گرافیکی و اجرای واقعی کد در مرورگر. پیشرفت هم در همان مرورگر ذخیره می‌شود.
+در مسیر یادگیری، فصل‌ها و موضوعات آموزشی را مرور کنید. هر فصل برای یک
+مبحث مشخص طراحی شده است. با انتخاب فصل می‌توانید محتوای آموزشی و تمرین‌های
+مرتبط را ببینید.
 
-</div>
+## ۳. بانک تمرین‌ها
+
+در بانک تمرین‌ها، سؤال‌های منتشرشده نمایش داده می‌شوند. می‌توانید سؤال‌ها را
+مرور و بر اساس دسته یا سطح موجود در رابط کاربری محدود کنید.
+
+برای شروع یک تمرین، آن را باز کنید و صورت سؤال و راهنمایی‌های
+نمایش‌داده‌شده را بخوانید.
+
+## ۴. حل تمرین فلوچارت
+
+در سؤال‌هایی که از نوع فلوچارت هستند، باید راه‌حل را با نمادها و اتصال‌های
+محیط طراحی بسازید. قبل از ارسال، بررسی کنید که: - بلوک شروع و پایان وجود
+داشته باشد. - بلوک‌ها به هم متصل باشند. - مسیرهای شرطی درست مشخص شده
+باشند. - متن بلوک‌ها با مسئله ارتباط داشته باشد.
+
+معیارهای دقیق ارزیابی ممکن است برای هر سؤال متفاوت باشد.
+
+## ۵. محیط کدنویسی
+
+برای سؤال‌هایی که از نوع فلوچارت نیستند، ممکن است محیط کدنویسی نمایش داده
+شود. این بخش در نسخه فعلی کامل نیست؛ اجرای C++، ورودی/خروجی و بررسی پاسخ
+می‌تواند محدود یا ناپایدار باشد. نتیجه آن را فعلاً پاسخ قطعی تلقی نکنید.
+
+## ۶. داشبورد و پیشرفت
+
+داشبورد برای مشاهده وضعیت یادگیری و پیشرفت شماست. پیشرفت نمایش‌داده‌شده را
+به‌عنوان گزارش کمکی ببینید و در صورت مشاهده رفتار غیرمنتظره، آن را به
+مدیر پروژه اطلاع دهید.
+
+------------------------------------------------------------------------
+
+# راهنمای مدیر
+
+این بخش برای مدیر یا مسئول محتوای آموزشی نوشته شده است. گزینه‌های دقیق
+قابل مشاهده به نسخه فرانت‌اند و اتصال بک‌اند بستگی دارند.
+
+## ۱. ورود به پنل مدیریت
+
+از مسیر یا گزینه مدیریت در سایت وارد پنل شوید و با حسابی که دسترسی مدیر
+دارد احراز هویت کنید.
+
+از رمز پیش‌فرض یا رمز مشترک برای محیط عمومی استفاده نکنید. برای هر مدیر
+حساب جداگانه در نظر بگیرید و دسترسی‌ها را محدود نگه دارید.
+
+## ۲. مدیریت سؤال‌ها
+
+در بخش مدیریت سؤال‌ها، سؤال‌های موجود را بررسی کنید. پیش از انتشار هر
+سؤال، متن، دسته‌بندی، سطح دشواری و نوع تمرین را بازبینی کنید.
+
+-   سؤال نامناسب یا تکراری را منتشر نکنید.
+-   صورت سؤال باید روشن و قابل حل باشد.
+-   دسته‌بندی باید با محتوای سؤال هماهنگ باشد.
+-   نوع سؤال را درست انتخاب کنید؛ فلوچارت و تمرین کدنویسی رفتار یکسانی
+    ندارند.
+
+## ۳. تولید سؤال با هوش مصنوعی
+
+در بخش تولید سؤال، درخواست خود را با موضوع، تعداد و سطح دشواری مشخص وارد
+کنید. اگر گزینه سناریومحور در نسخه شما وجود دارد، با فعال کردن آن
+می‌توانید تولید سؤال سناریودار را درخواست کنید.
+
+پس از تولید: 1. سؤال تولیدشده را بازبینی کنید. 2. متن و صحت آموزشی آن را
+بررسی کنید. 3. دسته مناسب را انتخاب کنید. 4. فقط پس از اطمینان، آن را
+تأیید یا منتشر کنید.
+
+خروجی هوش مصنوعی ممکن است اشتباه، مبهم یا تکراری باشد؛ انتشار خودکار
+بدون بازبینی توصیه نمی‌شود.
+
+## ۴. دسته‌بندی و مسیر یادگیری
+
+برای اینکه تمرین‌ها در بخش مناسب سایت نمایش داده شوند، دسته‌بندی آن‌ها را
+با دقت انتخاب کنید. اگر پنل امکان ساخت یا حذف دسته را ارائه می‌دهد، پیش
+از حذف یک دسته بررسی کنید که سؤال‌های وابسته به آن چه وضعیتی پیدا می‌کنند.
+
+## ۵. مدیریت کاربران
+
+در بخش کاربران، حساب‌ها و وضعیت دسترسی را بررسی کنید. دسترسی مدیریتی را
+فقط به افراد مورد اعتماد بدهید. حساب مدیر را برای استفاده روزمره کاربران
+عادی به کار نبرید.
+
+## ۶. تنظیمات هوش مصنوعی
+
+تولید سؤال به تنظیمات سرویس مدل وابسته است. در صورت خطا: - روشن بودن
+بک‌اند را بررسی کنید. - صفحه `/health` را باز کنید. - کلید API و آدرس
+پایه سرویس را بررسی کنید. - نام مدل‌های تحلیل، تولید و اعتبارسنجی را
+کنترل کنید. - محدودیت درخواست، اعتبار حساب ارائه‌دهنده و خطاهای شبکه را
+بررسی کنید.
+
+کلید API را در متن سؤال، فایل‌های عمومی یا مخزن Git قرار ندهید. اگر پنل
+امکان ذخیره تنظیمات محرمانه دارد، دسترسی آن باید فقط در اختیار مدیران
+مجاز باشد.
+
+## ۷. انتشار سؤال برای کاربران
+
+سؤال تولیدشده تا زمانی که بازبینی و منتشر نشده، نباید به‌عنوان تمرین
+نهایی در اختیار کاربران قرار بگیرد. پس از انتشار، سایت را در نقش یک
+کاربر عادی باز کنید و نمایش سؤال و امکان حل آن را آزمایش کنید.
+
+## ۸. نکته مهم درباره کامپایلر
+
+در حال حاضر منطق کامپایلر و اجرای کد کامل نشده است. مدیر نباید سؤال‌های
+کدنویسی را بر اساس نتیجه اجرای فعلی به‌صورت رسمی نمره‌دهی کند. پیش از
+استفاده عمومی باید اجرای کد در محیط ایزوله، محدودیت منابع، مدیریت ورودی
+و خروجی و داوری پاسخ تکمیل و تست شود.
+
+------------------------------------------------------------------------
+
+# ساختار کلی پروژه
+
+``` text
+Codino/       فرانت‌اند سایت
+codino-ai/    بک‌اند FastAPI و تولید سؤال با هوش مصنوعی
+vercel.json   تنظیم خروجی فرانت‌اند برای Vercel
+DEPLOY_FA.md  راهنمای اجرای محلی و انتشار
+```
+
+## راهنمای انتشار
+
+برای اجرای محلی، تنظیم بک‌اند، انتشار فرانت‌اند روی Vercel و استقرار بک‌اند
+روی سرور جداگانه، فایل `DEPLOY_FA.md` را بخوانید.
+
+## گزارش مشکل
+
+هنگام گزارش مشکل، این موارد را ارسال کنید: - کاری که انجام می‌دادید. -
+مرحله‌ای که خطا رخ داد. - متن خطا یا تصویر آن. - مرورگر و سیستم‌عامل.
+
+هرگز رمز عبور، کلید API یا فایل `.env` را در گزارش یا مخزن عمومی قرار
+ندهید.

@@ -1,79 +1,54 @@
-# Python cache
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Virtual environments
-venv/
 .venv/
+venv/
 env/
-ENV/
 
-# Environment variables
+# Environment and secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
-# Generated question files
-codino-ai/data/html_files/*.html
-!codino-ai/data/html_files/.gitkeep
+# Databases
+*.db
+*.sqlite
+*.sqlite3
 
-# IDEs and editors
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Distribution / packaging
-build/
-dist/
-*.egg-info/
-.eggs/
-
-# Testing and coverage
-.pytest_cache/
-.coverage
-.coverage.*
-htmlcov/
-.tox/
-.nox/
-
-# Type checking
-.mypy_cache/
-.pyright/
-.ruff_cache/
-
-# Jupyter
-.ipynb_checkpoints/
+# Backups and generated data
+.codino-backups/
+backups/
+*.bak
+*.backup
+codino-ai/data/html_files/
+codino-standalone.html
 
 # Logs
 *.log
 logs/
 
+# Vercel
+.vercel/
+
+# Node
+node_modules/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
 # Temporary files
 *.tmp
-*.bak
-*.temp
-
-# Database files
-*.sqlite3
-*.db
-
-# Local configuration
-local_settings.py
-
-# Model files
-*.pt
-*.pth
-*.onnx
-*.h5
-*.safetensors
-*.gguf
-
-# Data files
-data/raw/
-data/processed/
+*.swp
+*.swo
