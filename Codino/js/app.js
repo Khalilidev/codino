@@ -94,13 +94,8 @@ function home(){
         </div>
         <div class="lesson-code"><pre id="lineNos" aria-hidden="true"></pre><pre id="typing" aria-hidden="true"></pre><pre class="screen-code" id="forReader"></pre></div>
         <div class="lesson-console">
-          <label hidden id="demoInput">input <input id="demoN" type="number" min="-9999" max="9999" value="7" step="1" aria-label="عدد صحیح"></label>
           <span class="demo-out" hidden>output <b aria-live="polite"></b></span>
         </div>
-      </div>
-      <div class="switch-demo" role="group" aria-label="انتخاب مثال">
-        <button id="helloDemo" aria-pressed="true">چاپ نام</button>
-        <button id="numberDemo" aria-pressed="false">زوج یا فرد</button>
       </div>
     </div>
   </div></section>
@@ -115,28 +110,18 @@ function home(){
         <div><h3>داشبورد من</h3><p>پیشرفتت را ببین و تمرین پیشنهادی بگیر.</p></div><span class="go" aria-hidden="true">←</span></a>
     </div>
   </section>`
-  const code=$('#typing'),num=$('#demoN'),out=$('.demo-out'),reader=$('#forReader')
-  const hints=['سلام، من کودی‌ام!','از یه تمرین ساده شروع کن.','مثال دوم رو هم ببین!','عدد ورودی رو عوض کن.']
+  const code=$('#typing'),out=$('.demo-out'),reader=$('#forReader')
+  const hints=['سلام، من کودی‌ام!','از یه تمرین ساده شروع کن.','با cout می‌تونی متن چاپ کنی.']
   let hint=0
   $('.character').onclick=()=>{
     hint=(hint+1)%hints.length
     $('.bubble').textContent=hints[hint]
-    if(hint===3&&!odd)play(true)
   }
-  let odd=false,frame
-  const update=()=>{
-    const n=num.valueAsNumber
-    out.querySelector('b').textContent=odd?(Number.isInteger(n)&&Math.abs(n)<=9999?(n%2===0?'Even':'Odd'):'—'):'Codino'
-  }
-  num.oninput=update
-  function play(useNumbers){
+  let frame
+  function play(){
     cancelAnimationFrame(frame)
-    odd=useNumbers
-    $('#helloDemo').setAttribute('aria-pressed',String(!odd))
-    $('#numberDemo').setAttribute('aria-pressed',String(odd))
-    $('#demoInput').hidden=!odd
     out.hidden=true
-    const body=odd?[['t','int '],['','n;\n  cin >> n;\n  cout << (n % 2 == 0\n      ? '],['s','"Even"'],['',' : '],['s','"Odd"'],['',');']]:[['f','cout'],['',' << '],['s','"Codino"'],['',';']]
+    const body=[['f','cout'],['',' << '],['s','"Codino"'],['',';']]
     const tokens=[['k','#include '],['s','<iostream>\n'],['k','using namespace '],['','std;\n\n'],['t','int '],['f','main'],['','() {\n  '],...body,['','\n  '],['k','return '],['n','0'],['',';\n}']]
     reader.textContent=tokens.map(t=>t[1]).join('')
     $('#lineNos').textContent=reader.textContent.split('\n').map((_,i)=>i+1).join('\n')
@@ -148,21 +133,19 @@ function home(){
     function tick(t){
       if(!code.isConnected)return
       start??=t
-      let remaining=reduced?Infinity:Math.floor((t-start)/20)
+      let remaining=reduced?Infinity:Math.floor((t-start)/27)
       tokens.forEach(([,str],i)=>{
         const part=str.slice(0,Math.max(0,remaining))
         if(spans[i].textContent!==part)spans[i].textContent=part
         remaining-=str.length
       })
       if(remaining<0)frame=requestAnimationFrame(tick)
-      else{code.classList.remove('writing');update();out.hidden=false}
+      else{code.classList.remove('writing');out.querySelector('b').textContent='Codino';out.hidden=false}
     }
     frame=requestAnimationFrame(tick)
   }
-  $('#helloDemo').onclick=()=>play(false)
-  $('#numberDemo').onclick=()=>play(true)
-  $('#replay').onclick=()=>play(odd)
-  play(false)
+  $('#replay').onclick=play
+  play()
 }
 function login(register=false,id=''){
   const title=isAdmin?'ورود مدیر':register?'ثبت‌نام':'ورود'
