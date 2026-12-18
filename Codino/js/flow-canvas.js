@@ -891,11 +891,352 @@
     };
   }
 
+
+  // =========================================================================
+  // CSP-safe Scalar Flowchart Interpreter (mirrors codino-ai/app/engine.py for Admin Testing)
+  // =========================================================================
+  const SCALAR_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/;
+
+  function tokenizeExpr(text) {
+    const tokens = [];
+    const s = String(text || "");
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      const ch = s[i];
+      if (/\s/.test(ch)) { i += 1; continue; }
+      const two = s.slice(i, i + 2);
+      if (["==", "!=", "<=", ">=", "//"].includes(two)) {
+        tokens.push({ type: "op", value: two });
+        i += 2;
+        continue;
+      }
+      if ("+-*/%<>()".includes(ch)) {
+        tokens.push({ type: ch === "(" || ch === ")" ? "paren" : "op", value: ch });
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        let j = i + 1;
+        let val = "";
+        while (j < n && s[j] !== ch) {
+          if (s[j] === "\\" && j + 1 < n) { val += s[j + 1]; j += 2; }
+          else { val += s[j]; j += 1; }
+        }
+        if (j >= n) throw new Error("رشته بسته نشده است.");
+        tokens.push({ type: "str", value: val });
+        i = j + 1;
+        continue;
+      }
+      if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(s[i + 1] || ""))) {
+        const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(s.slice(i));
+        if (!m) throw new Error("عدد نامعتبر است.");
+        const num = Number(m[0]);
+        if (!Number.isFinite(num)) throw new Error("مقدار عددی خارج از محدوده است.");
+        tokens.push({ type: "num", value: num });
+        i += m[0].length;
+        continue;
+      }
+      if (/[a-zA-Z_]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[a-zA-Z0-9_]/.test(s[j])) j += 1;
+        const word = s.slice(i, j);
+        if (word === "and" || word === "or" || word === "not") tokens.push({ type: "kw", value: word });
+        else if (word === "True") tokens.push({ type: "bool", value: true });
+        else if (word === "False") tokens.push({ type: "bool", value: false });
+        else if (SCALAR_NAME_RE.test(word)) tokens.push({ type: "id", value: word });
+        else throw new Error(`شناسه «${word}» مجاز نیست.`);
+        i = j;
+        continue;
+      }
+      throw new Error("عبارت را بررسی کنید. برای برابری از == استفاده کنید.");
+    }
+    return tokens;
+  }
+
+  function checkScalar(v) {
+    if (typeof v === "string" && v.length <= 150) return v;
+    if (typeof v === "boolean") return v;
+    if (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1e14) return v;
+    throw new Error("مقدار نامعتبر یا خارج از محدوده است.");
+  }
+
+  function compileScalarExpr(text) {
+    const tokens = tokenizeExpr(text);
+    if (!tokens.length) throw new Error("عبارت خالی است.");
+    let pos = 0;
+    const peek = () => tokens[pos] || null;
+    const eat = () => tokens[pos++];
+
+    function parseOr() {
+      let left = parseAnd();
+      while (peek()?.type === "kw" && peek().value === "or") {
+        eat();
+        const right = parseAnd();
+        const a = left, b = right;
+        left = (env) => Boolean(a(env)) || Boolean(b(env));
+      }
+      return left;
+    }
+
+    function parseAnd() {
+      let left = parseNot();
+      while (peek()?.type === "kw" && peek().value === "and") {
+        eat();
+        const right = parseNot();
+        const a = left, b = right;
+        left = (env) => Boolean(a(env)) && Boolean(b(env));
+      }
+      return left;
+    }
+
+    function parseNot() {
+      if (peek()?.type === "kw" && peek().value === "not") {
+        eat();
+        const inner = parseNot();
+        return (env) => !inner(env);
+      }
+      return parseCompare();
+    }
+
+    function parseCompare() {
+      const left = parseAdd();
+      const tk = peek();
+      if (tk?.type === "op" && ["==", "!=", "<", ">", "<=", ">="].includes(tk.value)) {
+        eat();
+        const right = parseAdd();
+        const op = tk.value;
+        return (env) => {
+          const a = left(env), b = right(env);
+          if (op === "==") return a === b;
+          if (op === "!=") return a !== b;
+          if (op === "<") return a < b;
+          if (op === ">") return a > b;
+          if (op === "<=") return a <= b;
+          return a >= b;
+        };
+      }
+      return left;
+    }
+
+    function parseAdd() {
+      let left = parseMul();
+      while (peek()?.type === "op" && (peek().value === "+" || peek().value === "-")) {
+        const op = eat().value;
+        const right = parseMul();
+        const a = left, b = right;
+        left = (env) => {
+          const x = a(env), y = b(env);
+          if (typeof x !== "number" || typeof y !== "number") throw new Error("محاسبه فقط روی عدد امکان دارد.");
+          return checkScalar(op === "+" ? x + y : x - y);
+        };
+      }
+      return left;
+    }
+
+    function parseMul() {
+      let left = parseUnary();
+      while (peek()?.type === "op" && ["*", "/", "//", "%"].includes(peek().value)) {
+        const op = eat().value;
+        const right = parseUnary();
+        const a = left, b = right;
+        left = (env) => {
+          const x = a(env), y = b(env);
+          if (typeof x !== "number" || typeof y !== "number") throw new Error("محاسبه فقط روی عدد امکان دارد.");
+          if ((op === "/" || op === "//" || op === "%") && y === 0) throw new Error("خطای تقسیم بر صفر.");
+          if (op === "*") return checkScalar(x * y);
+          if (op === "/") return checkScalar(x / y);
+          if (op === "//") return checkScalar(Math.floor(x / y));
+          return checkScalar(((x % y) + y) % y);
+        };
+      }
+      return left;
+    }
+
+    function parseUnary() {
+      if (peek()?.type === "op" && (peek().value === "-" || peek().value === "+")) {
+        const op = eat().value;
+        const inner = parseUnary();
+        return (env) => {
+          const v = inner(env);
+          if (typeof v !== "number") throw new Error("محاسبه فقط روی عدد امکان دارد.");
+          return checkScalar(op === "-" ? -v : +v);
+        };
+      }
+      return parseAtom();
+    }
+
+    function parseAtom() {
+      const tk = peek();
+      if (!tk) throw new Error("عبارت ناقص است.");
+      if (tk.type === "num" || tk.type === "str" || tk.type === "bool") {
+        eat();
+        return () => tk.value;
+      }
+      if (tk.type === "id") {
+        eat();
+        const name = tk.value;
+        return (env) => {
+          if (!(name in env)) throw new Error(`متغیر ${name} هنوز مقدار ندارد.`);
+          return env[name];
+        };
+      }
+      if (tk.type === "paren" && tk.value === "(") {
+        eat();
+        const inner = parseOr();
+        if (!(peek()?.type === "paren" && peek().value === ")")) throw new Error("پرانتز بسته نشده است.");
+        eat();
+        return inner;
+      }
+      throw new Error("این دستور پشتیبانی نمی‌شود.");
+    }
+
+    const fn = parseOr();
+    if (pos !== tokens.length) throw new Error("عبارت را بررسی کنید.");
+    return fn;
+  }
+
+  function compileScalarNode(node) {
+    const s = String(node.text || "").trim();
+    if (node.type === "io") {
+      const rm = /^input\s+([a-zA-Z][a-zA-Z0-9_]{0,23})$/.exec(s);
+      if (rm) return { action: "read", name: rm[1], fn: null };
+      if (s.startsWith("print ")) return { action: "write", name: null, fn: compileScalarExpr(s.slice(6)) };
+      throw new Error("ورودی یا چاپ را مثل input x یا print x بنویسید.");
+    }
+    if (node.type === "process") {
+      const sm = /^([a-zA-Z][a-zA-Z0-9_]{0,23})\s*=\s*(.+)$/.exec(s);
+      if (sm) return { action: "set", name: sm[1], fn: compileScalarExpr(sm[2]) };
+      throw new Error("نمونهٔ پردازش: x = x + 1");
+    }
+    if (node.type === "decision") {
+      return { action: "if", name: null, fn: compileScalarExpr(s) };
+    }
+    return { action: node.type, name: null, fn: null };
+  }
+
+  function runScalarFlowchart(graph, inputs = []) {
+    const clean = sanitizeGraph(graph, 100, 200);
+    const nodes = new Map(clean.nodes.map((n) => [n.id, n]));
+    const starts = clean.nodes.filter((n) => n.type === "start");
+    const hasEnd = clean.nodes.some((n) => n.type === "end");
+    if (starts.length !== 1 || !hasEnd) {
+      throw new Error("یک شروع، حداقل یک پایان و شناسه‌های یکتا لازم است.");
+    }
+    const first = starts[0].id;
+    const links = new Map(clean.nodes.map((n) => [n.id, new Map()]));
+    for (const e of clean.edges) {
+      if (!nodes.has(e.from) || !nodes.has(e.to) || e.to === first) {
+        throw new Error("اتصال نامعتبر یا فلش ورودی به شروع.");
+      }
+      const lbl = nodes.get(e.from).type === "decision" ? String(e.label || "").trim() : "";
+      if (links.get(e.from).has(lbl)) {
+        throw new Error("فلش تکراری است. برای شرط یک بله و یک خیر بگذارید.");
+      }
+      links.get(e.from).set(lbl, e.to);
+    }
+
+    const code = new Map();
+    const seen = new Set();
+    const todo = [first];
+    while (todo.length) {
+      const k = todo.pop();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const n = nodes.get(k);
+      const outKeys = [...links.get(k).keys()].sort().join("|");
+      const expected = n.type === "decision" ? ["بله", "خیر"].sort().join("|") : n.type === "end" ? "" : "";
+      const okLinks = n.type === "end"
+        ? links.get(k).size === 0
+        : n.type === "decision"
+        ? outKeys === expected
+        : links.get(k).size === 1 && links.get(k).has("");
+      if (!okLinks) {
+        throw new Error(`فلش‌های «${n.text || NODE_SPECS[n.type].label}» را بررسی کنید. شرط دو شاخهٔ بله و خیر، پایان بدون خروج و بقیه یک خروج دارند.`);
+      }
+      code.set(k, compileScalarNode(n));
+      for (const nxt of links.get(k).values()) todo.push(nxt);
+    }
+    if (seen.size !== nodes.size) {
+      throw new Error("یک یا چند بلوک از شروع قابل دسترسی نیستند.");
+    }
+
+    let cur = first;
+    const env = {};
+    const outputs = [];
+    const steps = [];
+    let inpIdx = 0;
+
+    for (let step = 0; step < 1500; step += 1) {
+      const { action, name, fn } = code.get(cur);
+      let branch = "";
+      let note = "";
+      if (action === "read") {
+        if (inpIdx >= inputs.length) throw new Error(`ورودی شماره ${inpIdx + 1} برای ${name} لازم است.`);
+        env[name] = checkScalar(inputs[inpIdx]);
+        inpIdx += 1;
+        note = `${name} ← ${env[name]}`;
+      } else if (action === "set") {
+        env[name] = checkScalar(fn(env));
+        note = `${name} = ${env[name]}`;
+      } else if (action === "write") {
+        if (outputs.length >= 32) throw new Error("حداکثر ۳۲ مقدار قابل چاپ است.");
+        const v = checkScalar(fn(env));
+        outputs.push(v);
+        note = String(v);
+      } else if (action === "if") {
+        branch = fn(env) ? "بله" : "خیر";
+        note = branch;
+      }
+      steps.push([cur, note]);
+      if (action === "end") {
+        if (inpIdx !== inputs.length) throw new Error(`فقط ${inpIdx} ورودی خوانده شد. مقدار اضافه را حذف کنید.`);
+        return { outputs, steps };
+      }
+      cur = links.get(cur).get(branch);
+    }
+    throw new Error("اجرا به ۱۵۰۰ گام رسید. شرط پایان حلقه را بررسی کنید.");
+  }
+
+  function scalarOutputsMatch(actual, expected) {
+    if (!Array.isArray(actual) || !Array.isArray(expected) || actual.length !== expected.length) return false;
+    for (let i = 0; i < actual.length; i += 1) {
+      const a = actual[i], b = expected[i];
+      if (typeof a === "string" || typeof b === "string") {
+        if (String(a) !== String(b)) return false;
+      } else {
+        const na = Number(a), nb = Number(b);
+        if (!Number.isFinite(na) || !Number.isFinite(nb)) return false;
+        if (Math.abs(na - nb) > Math.max(1e-7, 1e-10 * Math.max(Math.abs(na), Math.abs(nb)))) return false;
+      }
+    }
+    return true;
+  }
+
+  function testScalarFlowchart(graph, cases = []) {
+    const results = [];
+    let passed = 0;
+    for (let i = 0; i < cases.length; i += 1) {
+      const c = cases[i];
+      try {
+        const res = runScalarFlowchart(graph, c.inputs || []);
+        const ok = scalarOutputsMatch(res.outputs, c.outputs || []);
+        if (ok) passed += 1;
+        results.push({ index: i, ok, inputs: c.inputs || [], expected: c.outputs || [], actual: res.outputs, error: "" });
+      } catch (err) {
+        results.push({ index: i, ok: false, inputs: c.inputs || [], expected: c.outputs || [], actual: [], error: err.message });
+      }
+    }
+    return { passed, total: cases.length, allPassed: cases.length > 0 && passed === cases.length, results };
+  }
+
   window.CodinoFlow = {
     NODE_SPECS,
     shapePreviewSvg,
     sanitizeGraph,
     FlowchartCanvas,
     evaluateFlowchart,
+    runScalarFlowchart,
+    testScalarFlowchart,
   };
 })();

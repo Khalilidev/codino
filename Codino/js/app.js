@@ -1,23 +1,118 @@
-/* Codino Hybrid SPA — Live FastAPI + Full Educational Chapters, VS Code Editor, Flowchart Studio & Admin Panel (CSP-safe). */
+/* Codino Unified SPA — Seamless AI/Server + Built-in Questions, Admin Inspector/CRUD Everywhere (CSP-safe). */
 (function () {
   "use strict";
 
   const {
     $, $$, esc, fa, levels, initTheme, api, toast,
     openModal, confirmDialog, copyText, debounce,
-    formatDate, relativeTime, sleep, store,
+    formatDate, relativeTime, sleep, formatScalarList,
+    store, adminOverrides,
   } = window.CodinoCommon;
-  const { highlightCode, highlightData, attachDataHighlighter, mountEditor, runCode, judgeLocal } = window.CodinoCode;
-  const { NODE_SPECS, shapePreviewSvg, FlowchartCanvas, evaluateFlowchart } = window.CodinoFlow;
+  const { highlightCode, highlightData, attachDataHighlighter, mountEditor, runCode, runCpp, judgeLocal } = window.CodinoCode;
+  const { NODE_SPECS, shapePreviewSvg, FlowchartCanvas, evaluateFlowchart, runScalarFlowchart, testScalarFlowchart } = window.CodinoFlow;
 
   const view = $("#view");
   const snapshot = window.__CODINO_SNAPSHOT__ || {};
   const EDU_CHAPTERS = Array.isArray(snapshot.chapters) ? snapshot.chapters : [];
-  const EDU_PROBLEMS = Array.isArray(snapshot.problems) ? snapshot.problems : [];
-  const EDU_FLOWS = Array.isArray(snapshot.flows) ? snapshot.flows : [];
+  const RAW_EDU_PROBLEMS = Array.isArray(snapshot.problems) ? snapshot.problems : [];
+  const RAW_EDU_FLOWS = Array.isArray(snapshot.flows) ? snapshot.flows : [];
   const EDU_LEVELS = Array.isArray(snapshot.levels) ? snapshot.levels : [];
-  const EDU_PROB_MAP = new Map(EDU_PROBLEMS.map((p) => [p.id, p]));
   const EDU_CH_MAP = new Map(EDU_CHAPTERS.map((c) => [c.id, c]));
+
+  // =========================================================================
+  // Chapter <-> Server Category Unified Mapping (1-to-1 with codino-ai/app/db.py)
+  // =========================================================================
+  const CAT_ID_TO_CH = {
+    c0: "flowchart",
+    c1: "data-types",
+    c2: "io",
+    c3: "conditionals",
+    c4: "loops",
+    c5: "arrays",
+    c6: "functions",
+    c7: "parameter-passing",
+    c8: "recursion",
+    c9: "pointers",
+    c10: "structures",
+  };
+  const CH_TO_CAT_ID = Object.fromEntries(Object.entries(CAT_ID_TO_CH).map(([k, v]) => [v, k]));
+  const DIFF_ORDER = ["easy", "medium", "hard", "advanced", "final"];
+  const DIFF_RANK = { easy: 0, medium: 1, hard: 2, advanced: 3, final: 4 };
+
+  function normPersian(s) {
+    return String(s || "").toLowerCase()
+      .replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/\u200c/g, " ")
+      .replace(/\s+/g, " ").trim();
+  }
+
+  function serverCatToChapterId(catId, catName = "") {
+    if (CAT_ID_TO_CH[catId]) return CAT_ID_TO_CH[catId];
+    const n = normPersian(catName);
+    if (!n) return catId;
+    if (n.includes("فلوچارت") || n.includes("flowchart")) return "flowchart";
+    if (n.includes("انواع داده") || n.includes("متغیر")) return "data-types";
+    if (n.includes("ورودی")) return "io";
+    if (n.includes("شرط")) return "conditionals";
+    if (n.includes("حلقه")) return "loops";
+    if (n.includes("آرایه") || n.includes("ارایه")) return "arrays";
+    if (n.includes("بازگشت")) return "recursion";
+    if (n.includes("ارسال داده")) return "parameter-passing";
+    if (n.includes("تابع") || n.includes("توابع")) return "functions";
+    if (n.includes("اشاره")) return "pointers";
+    if (n.includes("ساختار")) return "structures";
+    const byTitle = EDU_CHAPTERS.find((c) => normPersian(c.title) === n);
+    return byTitle ? byTitle.id : catId;
+  }
+
+  function chapterToServerCatId(chId) {
+    const cats = adminUi.data?.cats || appState.cats || [];
+    const direct = CH_TO_CAT_ID[chId];
+    if (direct && cats.some((c) => c.id === direct)) return direct;
+    const match = cats.find((c) => serverCatToChapterId(c.id, c.name) === chId);
+    if (match) return match.id;
+    return direct || cats[0]?.id || "c0";
+  }
+
+  // Active built-in questions applying admin overrides (deletes, hides, edits)
+  function getEduProblems({ includeHidden = false } = {}) {
+    const ovr = adminOverrides.get();
+    const delSet = new Set(ovr.deleted);
+    const hidSet = new Set(ovr.hidden);
+    return RAW_EDU_PROBLEMS
+      .filter((p) => !delSet.has(p.id) && (includeHidden || !hidSet.has(p.id)))
+      .map((p) => {
+        const ed = ovr.edited[p.id];
+        return ed ? { ...p, ...ed, _hidden: hidSet.has(p.id) } : { ...p, _hidden: hidSet.has(p.id) };
+      });
+  }
+
+  function getEduFlows({ includeHidden = false } = {}) {
+    const ovr = adminOverrides.get();
+    const delSet = new Set(ovr.deleted);
+    const hidSet = new Set(ovr.hidden);
+    return RAW_EDU_FLOWS
+      .filter((f) => f.published !== false && f.active !== false && !delSet.has(f.id) && (includeHidden || !hidSet.has(f.id)))
+      .map((f) => {
+        const ed = ovr.edited[f.id];
+        return ed ? { ...f, ...ed, _hidden: hidSet.has(f.id) } : { ...f, _hidden: hidSet.has(f.id) };
+      });
+  }
+
+  function getEduProblemById(id) {
+    if (adminOverrides.isDeleted(id)) return null;
+    const base = RAW_EDU_PROBLEMS.find((p) => p.id === id);
+    if (!base) return null;
+    const ed = adminOverrides.getEdit(id);
+    return ed ? { ...base, ...ed } : base;
+  }
+
+  function getEduFlowById(id) {
+    if (adminOverrides.isDeleted(id)) return null;
+    const base = RAW_EDU_FLOWS.find((f) => f.id === id);
+    if (!base) return null;
+    const ed = adminOverrides.getEdit(id);
+    return ed ? { ...base, ...ed } : base;
+  }
 
   // =========================================================================
   // Icons & Kodi Mascot SVG
@@ -177,7 +272,7 @@
   }
 
   // =========================================================================
-  // Live Server State (GET /api/state) + Educational Progress Helpers
+  // Live Server State + Seamless Unified Exercise Helpers
   // =========================================================================
   const appState = {
     user: null,
@@ -187,6 +282,18 @@
     loaded: false,
     error: null,
   };
+
+  const adminUi = {
+    tab: "ai",
+    data: null,
+    settings: null,
+    compiler: null,
+    selectedIds: new Set(),
+    qFilter: { q: "", chapter: "", diff: "", status: "all" },
+  };
+
+  const isAdmin = () => Boolean(appState.user && appState.user.admin);
+  const isStudent = () => Boolean(appState.user && !appState.user.admin);
 
   async function refreshState() {
     try {
@@ -198,6 +305,15 @@
       appState.loaded = true;
       appState.error = null;
       store.setScope(appState.user?.username || "");
+      if (isAdmin()) {
+        // Keep admin category/question cache warm so inline add/edit/delete works on every page
+        try {
+          const adm = await api("/api/admin");
+          adminUi.data = adm;
+        } catch { /* ignore */ }
+      } else {
+        adminUi.data = null;
+      }
     } catch (err) {
       appState.error = err.message;
       store.setScope("");
@@ -206,39 +322,212 @@
     return appState;
   }
 
-  const isAdmin = () => Boolean(appState.user && appState.user.admin);
-  const isStudent = () => Boolean(appState.user && !appState.user.admin);
+  function getServerCatName(catId) {
+    const allCats = adminUi.data?.cats || appState.cats || [];
+    return allCats.find((c) => c.id === catId)?.name || "";
+  }
 
-  function eduChapterProgress(chId) {
+  function serverItemChapterId(item) {
+    return serverCatToChapterId(item.category, getServerCatName(item.category));
+  }
+
+  function serverItemBody(item) {
+    const full = adminUi.data?.items?.find((x) => x.id === item.id);
+    return full?.body || "";
+  }
+
+  // Unified exercises for a specific chapter (merged seamlessly: built-in + published server)
+  function getChapterExercises(chId) {
     const local = store.getData();
+    const srvList = appState.items
+      .filter((it) => serverItemChapterId(it) === chId)
+      .map((it) => ({
+        id: it.id,
+        kind: "server",
+        mode: it.mode,
+        chapter: chId,
+        title: it.title,
+        statement: serverItemBody(it),
+        difficulty: it.level || "easy",
+        points: it.level === "hard" ? 30 : it.level === "medium" ? 20 : 15,
+        topics: [EDU_CH_MAP.get(chId)?.title || getServerCatName(it.category)].filter(Boolean),
+        solved: appState.solved.has(it.id),
+        attempts: 0,
+        best_score: 0,
+        max_score: it.level === "hard" ? 30 : it.level === "medium" ? 20 : 15,
+        percent: 0,
+      }));
+
     if (chId === "flowchart") {
-      const list = EDU_FLOWS.filter((f) => f.published !== false && f.active !== false);
-      const solved = list.filter((f) => local.flowProgress[f.id]?.solved_at).length;
-      return { solved, total: list.length, percent: list.length ? Math.round((solved * 1000) / list.length) / 10 : 0 };
+      const eduList = getEduFlows().map((fl) => {
+        const fp = local.flowProgress[fl.id] || {};
+        return {
+          id: fl.id,
+          kind: "edu_flow",
+          mode: "flow",
+          chapter: "flowchart",
+          title: fl.title,
+          statement: fl.statement || "",
+          difficulty: fl.difficulty || "easy",
+          points: fl.points || 20,
+          topics: ["فلوچارت"],
+          solved: Boolean(fp.solved_at),
+          attempts: fp.attempts || 0,
+          best_score: fp.best_score || 0,
+          max_score: fp.max_score || fl.points || 20,
+          percent: Math.max(0, Math.min(100, Number(fp.percent) || 0)),
+        };
+      });
+      return [...eduList, ...srvList].sort((a, b) => (DIFF_RANK[a.difficulty] ?? 9) - (DIFF_RANK[b.difficulty] ?? 9));
     }
-    const list = EDU_PROBLEMS.filter((p) => p.chapter === chId);
-    const solved = list.filter((p) => Boolean(local.eduSolved[p.id])).length;
+
+    const eduList = getEduProblems()
+      .filter((p) => p.chapter === chId)
+      .map((p) => ({
+        id: p.id,
+        kind: "edu_code",
+        mode: "code",
+        chapter: chId,
+        title: p.title,
+        statement: p.statement || "",
+        difficulty: p.difficulty || "easy",
+        points: p.points || 10,
+        topics: p.topics || [],
+        languages: p.languages || ["py", "cpp"],
+        solved: store.isEduSolved(p.id),
+      }));
+
+    return [...eduList, ...srvList].sort((a, b) => (DIFF_RANK[a.difficulty] ?? 9) - (DIFF_RANK[b.difficulty] ?? 9));
+  }
+
+  function unifiedChapterProgress(chId) {
+    const list = getChapterExercises(chId);
+    const solved = list.filter((x) => x.solved).length;
     return { solved, total: list.length, percent: list.length ? Math.round((solved * 1000) / list.length) / 10 : 0 };
   }
 
+  // Open ANY server exercise:
+  // - Admin -> opens full Admin Inspector & Testbench (#/inspect/{id}) directly!
+  // - Student -> opens /studio/{id}
+  // - Guest -> prompts student login and redirects to /studio/{id}
   function openServerExercise(id) {
+    if (isAdmin()) {
+      navigate(`#/inspect/${encodeURIComponent(id)}`);
+      return;
+    }
     if (isStudent()) {
       location.href = `/studio/${encodeURIComponent(id)}`;
       return;
     }
-    if (isAdmin()) {
-      toast("حساب مدیریت فعال است", "برای ورود به کارگاه تمرین سرور، ابتدا با حساب دانشجو وارد شوید.", "warn", 4600);
-      return;
-    }
     openStudentAuthModal({
       mode: "login",
-      reason: "برای ورود به کارگاه رسمی سرور و ثبت پیشرفت، با حساب دانشجو وارد شوید یا ثبت‌نام کنید.",
+      reason: "برای حل این تمرین و ثبت پیشرفت در کارنامه، با حساب دانشجو وارد شوید یا ثبت‌نام کنید.",
       onSuccess: () => { location.href = `/studio/${encodeURIComponent(id)}`; },
     });
   }
 
+  function openUnifiedExercise(item) {
+    if (item.kind === "server") {
+      openServerExercise(item.id);
+    } else if (item.kind === "edu_flow") {
+      navigate(`#/flowchart/${encodeURIComponent(item.id)}`);
+    } else {
+      navigate(`#/problem/${encodeURIComponent(item.id)}`);
+    }
+  }
+
+  // Unified Delete for ANY exercise (server OR built-in)
+  async function deleteAnyExercise(item, onDone = null) {
+    const ok = await confirmDialog({
+      title: "حذف سؤال",
+      message: `سؤال «${item.title}» حذف شود؟`,
+      confirmText: "حذف قطعی",
+      danger: true,
+    });
+    if (!ok) return false;
+    try {
+      if (item.kind === "server") {
+        await api("/api/admin/bulk", { method: "POST", body: { ids: [item.id], action: "delete", category: "" } });
+        await refreshState();
+      } else {
+        adminOverrides.deleteIds([item.id]);
+      }
+      toast("سؤال حذف شد", `«${item.title}» با موفقیت حذف شد.`, "success", 2600);
+      if (onDone) onDone();
+      else route();
+      return true;
+    } catch (err) {
+      toast("حذف انجام نشد", err.message, "error", 4500);
+      return false;
+    }
+  }
+
+  // Unified Edit for built-in (data.js) exercises & flowcharts
+  function openEduEditorModal(item, onSaved = null) {
+    const isFlow = item.kind === "edu_flow";
+    const fullProb = !isFlow ? snapshot.problemDetails?.[item.id]?.problem : null;
+    const rawFlow = isFlow ? getEduFlowById(item.id) : null;
+    const curTitle = item.title || "";
+    const curDiff = item.difficulty || "easy";
+    const curPts = item.points || 20;
+    const curStmt = isFlow
+      ? (rawFlow?.statement || "")
+      : (adminOverrides.getEdit(item.id)?.statement ?? fullProb?.statement ?? "");
+
+    const m = openModal(`
+      <h2>${ico("edit")} ویرایش سؤال</h2>
+      <p class="modal-sub">تغییرات بلافاصله در فصل و بانک تمرین‌ها اعمال می‌شود.</p>
+      <form id="edu-edit-form" novalidate>
+        <label class="admin-field"><span>عنوان سؤال</span>
+          <input class="input" name="title" maxlength="140" required value="${esc(curTitle)}">
+        </label>
+        <div class="admin-form-grid">
+          <label class="admin-field"><span>سطح دشواری</span>
+            <select class="input" name="difficulty">
+              <option value="easy" ${curDiff === "easy" ? "selected" : ""}>آسان</option>
+              <option value="medium" ${curDiff === "medium" ? "selected" : ""}>متوسط</option>
+              <option value="hard" ${curDiff === "hard" ? "selected" : ""}>سخت</option>
+              ${!isFlow ? `<option value="advanced" ${curDiff === "advanced" ? "selected" : ""}>پیشرفته</option>
+              <option value="final" ${curDiff === "final" ? "selected" : ""}>جامع</option>` : ""}
+            </select>
+          </label>
+          <label class="admin-field"><span>امتیاز</span>
+            <input class="input" type="number" name="points" min="5" max="200" value="${Number(curPts)}">
+          </label>
+        </div>
+        <label class="admin-field"><span>صورت مسئله</span>
+          <textarea class="input" name="statement" rows="6" required>${esc(curStmt)}</textarea>
+        </label>
+        <div class="row" style="justify-content:flex-end;margin-top:14px">
+          <button class="btn btn-outline" type="button" id="ee-cancel">انصراف</button>
+          <button class="btn btn-primary" type="submit">ذخیره‌ی تغییرات</button>
+        </div>
+      </form>`, { wide: true });
+
+    $("#ee-cancel", m.el).addEventListener("click", m.close);
+    $("#edu-edit-form", m.el).addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.currentTarget);
+      const title = String(fd.get("title") || "").trim();
+      const difficulty = String(fd.get("difficulty") || "easy");
+      const points = Math.max(5, Math.min(200, Number(fd.get("points")) || 20));
+      const statement = String(fd.get("statement") || "").trim();
+      if (title.length < 2) { toast("عنوان کوتاه است", "", "warn"); return; }
+      adminOverrides.saveEdit(item.id, { title, difficulty, points, statement });
+      m.close();
+      toast("تغییرات ذخیره شد", "", "success", 2400);
+      if (onSaved) onSaved();
+      else route();
+    });
+  }
+
+  function editAnyExercise(item, onSaved = null) {
+    if (item.kind === "server") openQuestionEditor(item.id, null, onSaved);
+    else openEduEditorModal(item, onSaved);
+  }
+
   // =========================================================================
-  // Student Auth Modal (POST /api/auth/login & /api/auth/register)
+  // Student Auth Modal & Header Auth Slot
   // =========================================================================
   function openStudentAuthModal({ mode = "login", reason = "", onSuccess = null } = {}) {
     let current = mode === "register" ? "register" : "login";
@@ -285,7 +574,7 @@
       m.el.querySelectorAll("[data-am-tab]").forEach((b) => b.classList.toggle("active", b.dataset.amTab === current));
       const reg = current === "register";
       titleEl.textContent = reg ? "ساخت حساب دانشجو" : "ورود به حساب دانشجو";
-      subEl.textContent = reason || (reg ? "با ساخت حساب، پیشرفت شما در تمرین‌های سرور ذخیره می‌شود." : "برای حل تمرین‌های رسمی سرور و مشاهده‌ی کارنامه وارد شوید.");
+      subEl.textContent = reason || (reg ? "با ساخت حساب، پیشرفت شما ذخیره می‌شود." : "برای حل تمرین‌ها و مشاهده‌ی کارنامه وارد شوید.");
       emailWrap.hidden = !reg;
       loginLbl.textContent = reg ? "نام کاربری (انگلیسی)" : "نام کاربری یا ایمیل";
       loginHint.textContent = reg ? "با حرف انگلیسی کوچک شروع شود (۳ تا ۳۰ کاراکتر، فقط a-z و 0-9 و _ و -)." : "";
@@ -295,9 +584,7 @@
       errEl.hidden = true;
     }
 
-    m.el.querySelectorAll("[data-am-tab]").forEach((b) => {
-      b.addEventListener("click", () => { current = b.dataset.amTab; syncTab(); });
-    });
+    m.el.querySelectorAll("[data-am-tab]").forEach((b) => b.addEventListener("click", () => { current = b.dataset.amTab; syncTab(); }));
     $("#am-go-admin", m.el).addEventListener("click", (ev) => { ev.preventDefault(); m.close(); navigate("/admin"); });
     syncTab();
 
@@ -315,10 +602,7 @@
       submitBtn.classList.add("is-loading");
       submitBtn.disabled = true;
       try {
-        await api(`/api/auth/${current}`, {
-          method: "POST",
-          body: { login, password, email: current === "register" ? email : "" },
-        });
+        await api(`/api/auth/${current}`, { method: "POST", body: { login, password, email: current === "register" ? email : "" } });
         await refreshState();
         store.logActivity(current === "register" ? "join" : "login", null, current === "register" ? "به Codino پیوستی" : "ورود به حساب");
         m.close();
@@ -349,7 +633,8 @@
           </button>
           <div class="user-dropdown" id="user-dropdown" role="menu">
             ${isAdmin()
-              ? `<a role="menuitem" href="/admin">${ico("settings")} پنل مدیریت</a>`
+              ? `<a role="menuitem" href="/admin">${ico("settings")} پنل مدیریت</a>
+                 <a role="menuitem" href="/#/problems">${ico("grid")} مدیریت در بانک تمرین‌ها</a>`
               : `<a role="menuitem" href="/#/dashboard">${ico("dashboard")} داشبورد من</a>
                  <a role="menuitem" href="/#/chapter/flowchart">${ico("flow")} فصل فلوچارت</a>
                  <a role="menuitem" href="/#/problems?status=solved">${ico("checkCircle")} حل‌شده‌ها</a>
@@ -382,12 +667,12 @@
   }
 
   // =========================================================================
-  // Page 1: Home (#/)
+  // Page 1: Home (#/) — Clean Unified 11 Chapters (NO separate AI/server banner)
   // =========================================================================
   function renderHome() {
     setTitle(null);
     const chapterCards = EDU_CHAPTERS.map((ch) => {
-      const pr = eduChapterProgress(ch.id);
+      const pr = unifiedChapterProgress(ch.id);
       return `
         <a class="card card-hover ch-card" href="/#/chapter/${encodeURIComponent(ch.id)}">
           <span class="ch-num">${fa(ch.order)}</span>
@@ -397,27 +682,13 @@
           </div>
           <p class="ch-desc">${esc(ch.description || "")}</p>
           <div class="ch-meta">
-            <span>${ico("book")} ${fa(ch.problem_count || pr.total)} تمرین</span>
+            <span>${ico("book")} ${fa(pr.total)} تمرین</span>
             <span>${ico("clock")} ${fa(ch.minutes || 20)} دقیقه</span>
           </div>
           <div class="progress"><span style="width:${pr.percent}%"></span></div>
           <div class="ch-card-foot"><span>${pr.solved ? `${fa(pr.solved)} از ${fa(pr.total)} حل شده` : "شروع نشده"}</span><b>${fa(pr.percent)}٪</b></div>
         </a>`;
     }).join("");
-
-    const serverBanner = appState.items.length ? `
-      <section class="section-tight">
-        <div class="shell">
-          <div class="resume-card" style="margin-bottom:0">
-            <span class="ch-ico">${ico("sparkles")}</span>
-            <div class="resume-txt">
-              <h3>تمرین‌های رسمی سرور (داوری آنلاین + تولیدشده با AI)</h3>
-              <p>هم‌اکنون <b>${fa(appState.items.length)}</b> تمرین رسمی در <b>${fa(appState.cats.length)}</b> دسته‌بندی روی سرور فعال است${isStudent() ? ` · ${fa(appState.solved.size)} تمرین حل کرده‌اید` : ""}.</p>
-            </div>
-            <a class="btn btn-primary" href="/#/problems?source=server">${ico("play")} مشاهده تمرین‌های رسمی</a>
-          </div>
-        </div>
-      </section>` : "";
 
     view.innerHTML = `
       <section class="welcome"><div class="shell launch">
@@ -450,20 +721,18 @@
         </div>
       </div></section>
 
-      ${serverBanner}
-
       <section class="section">
         <div class="shell">
           <div class="section-head">
             <div><span class="eyebrow">${ico("zap")} تجربه‌ی واقعی</span>
             <h2>چیزی شبیه یک کلاس برنامه‌نویسی، اما در مرورگر</h2>
-            <p>همه‌ی اجزای لازم برای یادگیری مؤثر در یکجا: درس‌نامه، مثال، کارگاه فلوچارت، ویرایشگر شبیه VS Code و داوری واقعی سمت سرور.</p></div>
+            <p>همه‌ی اجزای لازم برای یادگیری مؤثر در یکجا: درس‌نامه، مثال، کارگاه فلوچارت، ویرایشگر شبیه VS Code و داوری خودکار.</p></div>
           </div>
           <div class="grid-4">
-            <div class="card feature-card"><span class="feature-ico">${ico("terminal")}</span><h3>اجرای کد و کارگاه C++</h3><p>ویرایشگر پیشرفته با پیشنهاد کد (Ctrl+Space)، اجرای محلی JSCPP و اتصال به کامپایلر Judge0.</p></div>
-            <div class="card feature-card"><span class="feature-ico">${ico("flow")}</span><h3>کارگاه دوگانه‌ی فلوچارت</h3><p>هم تمرین‌های آموزشی معیارمحور و هم موتور اجرایی واقعی فلوچارت سمت سرور با ردیابی گام‌به‌گام.</p></div>
-            <div class="card feature-card"><span class="feature-ico">${ico("route")}</span><h3>مسیر ۱۱ فصلی</h3><p>از فلوچارت تا ساختمان داده، با درس‌نامه‌ی فارسی، مثال‌های Python/C++، راهنمای مرحله‌به‌مرحله و راه‌حل.</p></div>
-            <div class="card feature-card"><span class="feature-ico">${ico("sparkles")}</span><h3>هوش مصنوعی یکپارچه</h3><p>تولید تمرین‌های جدید و سناریومحور با آزمون خودکار توسط مدیر در پنل مدیریت.</p></div>
+            <div class="card feature-card"><span class="feature-ico">${ico("terminal")}</span><h3>اجرای کد و کارگاه C++</h3><p>ویرایشگر پیشرفته با پیشنهاد کد (Ctrl+Space)، اجرای محلی JSCPP و پشتیبانی از کامپایلر Judge0.</p></div>
+            <div class="card feature-card"><span class="feature-ico">${ico("flow")}</span><h3>کارگاه تعاملی فلوچارت</h3><p>طراحی گرافیکی الگوریتم، ارزیابی ساختار و اجرای گام‌به‌گام روی آزمون‌ها.</p></div>
+            <div class="card feature-card"><span class="feature-ico">${ico("route")}</span><h3>مسیر ۱۱ فصلی</h3><p>از فلوچارت تا ساختمان داده، با درس‌نامه‌ی فارسی، مثال‌های Python/C++، راهنما و تمرین‌های سطح‌بندی‌شده.</p></div>
+            <div class="card feature-card"><span class="feature-ico">${ico("sparkles")}</span><h3>بانک تمرین پویا</h3><p>تمرین‌های جدید ساخته‌شده با هوش مصنوعی به‌صورت یکپارچه به همان فصل‌ها اضافه می‌شوند.</p></div>
           </div>
         </div>
       </section>
@@ -490,7 +759,7 @@
             <div class="card step"><h3>فصل را انتخاب کن</h3><p>در مسیر یادگیری، فصل مناسب سطح فعلی‌ات را باز کن و درس‌نامه را بخوان.</p></div>
             <div class="card step"><h3>مثال‌ها را ببین</h3><p>هر مفهوم با کد پایتون و C++ و خروجی واقعی نشان داده می‌شود.</p></div>
             <div class="card step"><h3>تمرین را حل کن</h3><p>در کارگاه فلوچارت یا ویرایشگر کد بنویس، اجرا کن و پاسخ را برای داوری بفرست.</p></div>
-            <div class="card step"><h3>پیشرفتت را ببین</h3><p>امتیاز، سطح، روزهای پیوسته و آمار تمرین‌های سرور و آموزشی را در داشبورد ببین.</p></div>
+            <div class="card step"><h3>پیشرفتت را ببین</h3><p>امتیاز، سطح، روزهای پیوسته و وضعیت همه‌ی فصل‌ها را در داشبورد ببین.</p></div>
           </div>
         </div>
       </section>
@@ -503,7 +772,7 @@
             points: [
               "از فصل‌ها به ترتیب شروع کن؛ هر درس روی درس قبلی سوار می‌شود.",
               "کد مثال‌ها را خودت اجرا کن و خروجی را حدس بزن.",
-              "برای ثبت امتیاز تمرین‌های رسمی سرور، یک حساب دانشجو بساز.",
+              "در هر فصل از تمرین‌های آسان شروع کن و به سمت سخت‌تر برو.",
             ],
             links: [
               { href: "/#/path", label: "شروع مسیر یادگیری", icon: "route" },
@@ -518,7 +787,7 @@
           <div class="cta-band">
             <div>
               <h2>امروز اولین تمرین را حل کن</h2>
-              <p>تمرین‌های آموزشی فصل‌ها حتی بدون ثبت‌نام باز می‌شوند؛ برای کارگاه رسمی سرور و ماندگاری در دیتابیس، حساب دانشجو بساز.</p>
+              <p>برای ثبت ماندگار پیشرفت و دسترسی کامل به همه‌ی تمرین‌ها، یک حساب بساز.</p>
             </div>
             <a class="btn btn-lg" href="${appState.user ? "/#/dashboard" : "/#/path"}">${appState.user ? "رفتن به داشبورد" : "ورود به مسیر یادگیری"} ${ico("arrowLeft")}</a>
           </div>
@@ -580,23 +849,19 @@
   }
 
   // =========================================================================
-  // Page 2: Learning Path (#/path)
+  // Page 2: Learning Path (#/path) — Unified 11 Chapters
   // =========================================================================
   function renderPath() {
     setTitle("مسیر یادگیری");
-    const chapterStats = EDU_CHAPTERS.map((ch) => ({ ch, pr: eduChapterProgress(ch.id) }));
-    const eduSolved = chapterStats.reduce((s, x) => s + x.pr.solved, 0);
-    const eduTotal = chapterStats.reduce((s, x) => s + x.pr.total, 0);
-    const srvSolved = appState.solved.size;
-    const srvTotal = appState.items.length;
-    const allSolved = eduSolved + srvSolved;
-    const allTotal = eduTotal + srvTotal;
+    const chapterStats = EDU_CHAPTERS.map((ch) => ({ ch, pr: unifiedChapterProgress(ch.id) }));
+    const allSolved = chapterStats.reduce((s, x) => s + x.pr.solved, 0);
+    const allTotal = chapterStats.reduce((s, x) => s + x.pr.total, 0);
     const overallPct = allTotal ? Math.round((allSolved * 1000) / allTotal) / 10 : 0;
 
     const last = store.getLastPosition();
-    let resumeHref = EDU_CHAPTERS[0]?.first_problem ? `/#/problem/${encodeURIComponent(EDU_CHAPTERS[0].first_problem)}` : "/#/problems";
+    let resumeHref = EDU_CHAPTERS[0] ? `/#/chapter/${encodeURIComponent(EDU_CHAPTERS[0].id)}` : "/#/problems";
     let resumeLabel = "شروع مسیر یادگیری";
-    let resumeDetail = EDU_CHAPTERS[0] ? `${EDU_CHAPTERS[0].title} — از اولین تمرین` : "";
+    let resumeDetail = EDU_CHAPTERS[0] ? `${EDU_CHAPTERS[0].title} — از فصل اول` : "";
     if (last?.problem_id) {
       resumeHref = last.problem_id.startsWith("flow-") ? `/#/flowchart/${encodeURIComponent(last.problem_id)}` : `/#/problem/${encodeURIComponent(last.problem_id)}`;
       resumeLabel = "ادامه از جایی که رها کردی";
@@ -611,7 +876,7 @@
           <div class="crumbs"><a href="/#/">خانه</a>${ico("chevronLeft")}<span>مسیر یادگیری</span></div>
           <span class="eyebrow">${ico("route")} نقشه‌ی راه</span>
           <h1>مسیر یادگیری، از فلوچارت تا ساختمان داده</h1>
-          <p>فصل‌ها را به ترتیب طی کن. هر فصل شامل درس‌نامه‌ی فارسی، مثال‌های اجراشده و تمرین‌های آموزشی است؛ تمرین‌های رسمی سرور نیز در کنار آن قابل دسترسی‌اند.</p>
+          <p>فصل‌ها را به ترتیب طی کن. هر فصل شامل درس‌نامه‌ی فارسی، مثال‌های اجراشده و همه‌ی تمرین‌های سطح‌بندی‌شده است.</p>
         </div>
 
         <div class="section-tight">
@@ -624,36 +889,12 @@
             <a class="btn btn-primary" href="${resumeHref}">${ico("play")} ادامه‌ی یادگیری</a>
             <div class="resume-txt" style="flex:none;min-width:150px;text-align:center">
               <b style="font-size:1.25rem;font-variant-numeric:tabular-nums">${fa(allSolved)} / ${fa(allTotal)}</b>
-              <p>کل تمرین‌های حل‌شده</p>
+              <p>تمرین حل‌شده</p>
             </div>
           </div>
-          ${!appState.user ? `<div class="solution-warn" style="margin-bottom:22px">${ico("info")}<p>تمرین‌های آموزشی فصل‌ها بدون ورود هم اجرا می‌شوند؛ برای باز کردن تمرین‌های رسمی سرور و ثبت در دیتابیس، <a href="#" id="path-open-reg">ثبت‌نام دانشجو</a> انجام بده.</p></div>` : ""}
+          ${!appState.user ? `<div class="solution-warn" style="margin-bottom:22px">${ico("info")}<p>برای ذخیره ماندگار پیشرفت و دسترسی به همه‌ی تمرین‌ها، <a href="#" id="path-open-reg">ثبت‌نام دانشجو</a> انجام بده.</p></div>` : ""}
         </div>
 
-        ${appState.cats.length ? `
-          <div class="row" style="justify-content:space-between;margin-bottom:12px">
-            <h2 style="margin:0">${ico("sparkles")} دسته‌های تمرین رسمی سرور</h2>
-            <a class="btn btn-sm btn-outline" href="/#/problems?source=server">همه‌ی تمرین‌های سرور ${ico("chevronLeft")}</a>
-          </div>
-          <div class="chapter-grid" style="margin-bottom:32px">
-            ${appState.cats.map((cat) => {
-              const list = appState.items.filter((i) => i.category === cat.id);
-              const done = list.filter((i) => appState.solved.has(i.id)).length;
-              const pct = list.length ? Math.round((done * 1000) / list.length) / 10 : 0;
-              const isFlow = list[0]?.mode === "flow" || /فلوچارت|flowchart/i.test(cat.name);
-              return `
-                <a class="card card-hover ch-card" href="/#/problems?source=server&category=${encodeURIComponent(cat.id)}">
-                  <div class="ch-card-top">
-                    <span class="ch-ico">${ico(isFlow ? "flow" : "code")}</span>
-                    <div><h3>${esc(cat.name)}</h3><p class="ch-sub">${isFlow ? "فلوچارت اجرایی سرور" : "تمرین C++ سرور"}</p></div>
-                  </div>
-                  <div class="progress"><span style="width:${pct}%"></span></div>
-                  <div class="ch-card-foot"><span>${fa(done)} از ${fa(list.length)} حل شده</span><b>${fa(pct)}٪</b></div>
-                </a>`;
-            }).join("")}
-          </div>` : ""}
-
-        <h2 style="margin-bottom:14px">${ico("book")} مسیر آموزشی ۱۱ فصلی (درس‌نامه + مثال + تمرین)</h2>
         <div class="timeline">
           ${chapterStats.map(({ ch, pr }, idx) => {
             const done = pr.percent >= 100 && pr.total > 0;
@@ -671,7 +912,7 @@
                     </div>
                     <p class="ch-sub">${esc(ch.subtitle || "")}</p>
                     <div class="ch-meta" style="margin:9px 0 0">
-                      <span>${ico("book")} ${fa(ch.problem_count || pr.total)} تمرین</span>
+                      <span>${ico("book")} ${fa(pr.total)} تمرین</span>
                       <span>${ico("clock")} ${fa(ch.minutes || 20)} دقیقه</span>
                       <span>${ico("layers")} ${fa(ch.topics_count || 4)} سرفصل</span>
                     </div>
@@ -696,9 +937,9 @@
   }
 
   // =========================================================================
-  // Page 3: Full Chapter Reader (#/chapter/:id) — TOC, Kodi tips, Py/C++ Examples, Exercises
+  // Page 3: Unified Chapter Reader (#/chapter/:id)
+  // Server/AI questions merge directly with built-in questions — ONLY distinguished by level!
   // =========================================================================
-  const DIFF_ORDER = ["easy", "medium", "hard", "advanced", "final"];
   const DIFF_HEADINGS = { easy: "تمرین‌های آسان", medium: "تمرین‌های متوسط", hard: "تمرین‌های سخت", advanced: "تمرین‌های پیشرفته", final: "تمرین جامع فصل" };
   const DIFF_SUBS = { easy: "برای گرم کردن و تثبیت مفهوم", medium: "ترکیب چند مفهوم از همین فصل", hard: "چالش بیشتر با همان ابزارها", advanced: "مسائل عمیق‌تر و ترکیبی", final: "جمع‌بندی کامل فصل در یک مسئله" };
   const LESSON_TIPS = [
@@ -710,6 +951,19 @@
 
   function wrapTables(html) {
     return String(html || "").replace(/<table/g, '<div class="table-scroll"><table').replace(/<\/table>/g, "</table></div>");
+  }
+
+  function renderAdminChapterBar(chId) {
+    if (!isAdmin()) return "";
+    const draftsInChapter = (adminUi.data?.items || []).filter((x) => !x.live && serverItemChapterId(x) === chId).length;
+    return `
+      <div class="adm-chapter-bar">
+        <span>${ico("settings")} حالت مدیریت فعال است — می‌توانید هر سؤال را مشاهده، ویرایش، حذف یا سؤال جدید به این فصل اضافه کنید.</span>
+        <div class="row" style="gap:8px">
+          ${draftsInChapter ? `<a class="btn btn-sm btn-outline" href="/admin">${fa(draftsInChapter)} پیش‌نویس منتشرنشده</a>` : ""}
+          <button class="btn btn-sm btn-primary" type="button" id="ch-adm-add">${ico("plus")} افزودن سؤال به این فصل</button>
+        </div>
+      </div>`;
   }
 
   function renderChapter(id) {
@@ -725,17 +979,14 @@
     const idx = EDU_CHAPTERS.findIndex((c) => c.id === ch.id);
     const prevCh = EDU_CHAPTERS[idx - 1];
     const nextCh = EDU_CHAPTERS[idx + 1];
+    const exercises = getChapterExercises(ch.id);
+    const exMapById = new Map(exercises.map((x) => [x.id, x]));
+    const pr = unifiedChapterProgress(ch.id);
+    const firstUnsolved = exercises.find((x) => !x.solved) || exercises[0];
     setTitle(ch.title);
 
     if (id === "flowchart") {
-      const local = store.getData();
-      const flows = EDU_FLOWS.filter((f) => f.published !== false && f.active !== false)
-        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-      const solvedN = flows.filter((f) => local.flowProgress[f.id]?.solved_at).length;
-      const pct = flows.length ? Math.round((solvedN * 1000) / flows.length) / 10 : 0;
-      const maxPts = flows.reduce((s, f) => s + (f.points || 20), 0);
-      const firstFlow = flows.find((f) => !local.flowProgress[f.id]?.solved_at) || flows[0];
-      const serverFlows = appState.items.filter((it) => it.mode === "flow");
+      const maxPts = exercises.reduce((s, f) => s + (f.points || 20), 0);
 
       view.innerHTML = `
         <div class="shell">
@@ -749,25 +1000,25 @@
               <div class="row" style="gap:9px;margin-bottom:6px">
                 <span class="badge badge-brand">فصل ${fa(ch.order)}</span>
                 <span class="badge">${ico("clock")} ${fa(ch.minutes)} دقیقه</span>
-                <span class="badge">${ico("flow")} ${fa(flows.length)} تمرین کارگاه</span>
+                <span class="badge">${ico("flow")} ${fa(exercises.length)} تمرین فلوچارت</span>
                 <span class="badge">${esc(ch.level || "")}</span>
               </div>
               <h1>${esc(ch.title)}</h1>
               <p>${esc(ch.description || "")}</p>
             </div>
             <div class="hero-side">
-              <span class="ring" style="--p:${pct};--size:76px;--ring:8px"><b>${fa(pct)}٪</b></span>
+              <span class="ring" style="--p:${pr.percent};--size:76px;--ring:8px"><b>${fa(pr.percent)}٪</b></span>
               <div>
-                <div style="font-size:.78rem;color:var(--text-3);margin-bottom:6px">${fa(solvedN)} از ${fa(flows.length)} تمرین</div>
-                ${firstFlow ? `<a class="btn btn-primary btn-sm" href="/#/flowchart/${encodeURIComponent(firstFlow.id)}">${ico("play")} ${solvedN ? "ادامه‌ی کارگاه" : "شروع کارگاه"}</a>` : ""}
+                <div style="font-size:.78rem;color:var(--text-3);margin-bottom:6px">${fa(pr.solved)} از ${fa(pr.total)} تمرین</div>
+                ${firstUnsolved ? `<button class="btn btn-primary btn-sm" type="button" data-open-ex="${esc(firstUnsolved.id)}">${ico("play")} ${pr.solved ? "ادامه‌ی کارگاه" : "شروع کارگاه"}</button>` : ""}
               </div>
             </div>
           </div>
 
           ${kodiNote({
             title: "کودی: درس‌نامه‌ی تصویری فلوچارت",
-            text: "اول درس‌نامه را بخوان، بعد در کارگاه فلوچارت، الگوریتم هر تمرین را با بلوک‌ها بساز و ارزیابی کن. تمرین‌های رسمی سرور علاوه بر ساختار، به‌صورت واقعی اجرا و داوری می‌شوند.",
-            points: ["هر شرط باید دو مسیر «بله» و «خیر» داشته باشد.", "هر مسیر باید به بلوک «پایان» برسد.", "پیش‌نویس کارگاه خودکار ذخیره می‌شود."],
+            text: "اول درس‌نامه را بخوان، بعد در کارگاه فلوچارت، الگوریتم هر تمرین را با بلوک‌ها بساز و ارزیابی کن.",
+            points: ["هر شرط باید دو مسیر «بله» و «خیر» داشته باشد.", "هر مسیر باید به بلوک «پایان» برسد.", "تمرین‌ها بر اساس سطح (آسان، متوسط، سخت) مرتب شده‌اند."],
           })}
 
           <div class="chapter-layout">
@@ -783,49 +1034,39 @@
                 </section>
                 ${i === 0 && sections.length > 1 ? kodiTip({ title: "کودی", text: "هر بخش را که خواندی، الگوریتم همان بخش را در کارگاه پایین با بلوک‌ها بساز؛ دست‌ها یاد می‌گیرند، نه چشم‌ها." }) : ""}`).join("")}
 
-              ${serverFlows.length ? `
-                <div id="server-flows" class="exercise-block">
-                  <h2>${ico("sparkles")} تمرین‌های فلوچارت رسمی سرور <span class="count">${fa(serverFlows.length)} تمرین اجرایی</span></h2>
-                  <p class="muted" style="font-size:.85rem">این تمرین‌ها روی موتور واقعی فلوچارت سرور اجرا و روی آزمون‌های عددی داوری می‌شوند.</p>
-                  <div class="exercise-list" style="margin-top:12px">
-                    ${serverFlows.map((sf) => {
-                      const done = appState.solved.has(sf.id);
-                      return `<div class="exercise-row" data-open-srv="${esc(sf.id)}" style="cursor:pointer">
-                        <span class="ex-status ${done ? "done" : ""}">${done ? ico("check") : ico("circle")}</span>
-                        <span class="ex-main"><b>${esc(sf.title)}</b><small>فلوچارت اجرایی سرور · داوری خودکار روی آزمون‌ها</small></span>
-                        <span class="ex-side"><span class="sync-server-badge">رسمی سرور</span>${diffBadge(sf.level)}</span>
-                      </div>`;
-                    }).join("")}
-                  </div>
-                </div>` : ""}
-
               <div id="exercises" class="exercise-block">
-                <h2>${ico("flow")} کارگاه فلوچارت آموزشی <span class="count">${fa(flows.length)} تمرین · ${fa(maxPts)} امتیاز</span></h2>
-                <p class="muted" style="font-size:.85rem">هر تمرین را با کشیدن بلوک‌ها بساز؛ ارزیابی قاعده‌محورِ ساختار و منطق فلوچارت بلافاصله در مرورگر انجام می‌شود.</p>
-                <div class="flow-card-grid" style="margin-top:16px">
-                  ${flows.map((fl, i) => {
-                    const fp = local.flowProgress[fl.id] || {};
-                    const solved = Boolean(fp.solved_at);
-                    const fpPct = Math.max(0, Math.min(100, Number(fp.percent) || 0));
-                    const shortStmt = String(fl.statement || "").replace(/\s+/g, " ").trim();
-                    return `<a class="flow-ex-card ${solved ? "solved" : ""}" href="/#/flowchart/${encodeURIComponent(fl.id)}">
-                      <div class="fec-top">
-                        <span class="fec-num">${fa(String(i + 1).padStart(2, "0"))}</span>
-                        ${diffBadge(fl.difficulty)}
-                        <span class="fec-state ${solved ? "solved" : ""}">${ico(solved ? "checkCircle" : "circle")} ${solved ? "حل‌شده" : "حل نشده"}</span>
-                      </div>
-                      <h3>${esc(fl.title)}</h3>
-                      <p>${esc(shortStmt.length > 150 ? `${shortStmt.slice(0, 150)}…` : shortStmt)}</p>
-                      <div class="fec-tags">
-                        <span class="tag">${ico("star")} ${fa(fl.points)} امتیاز</span>
-                        ${fp.attempts ? `<span class="tag">${ico("history")} ${fa(fp.attempts)} تلاش</span>` : ""}
-                        ${solved ? `<span class="tag">${fa(fp.best_score)} از ${fa(fp.max_score)}</span>` : ""}
-                      </div>
-                      ${fp.attempts ? `<div class="fec-progress"><div class="progress ${solved ? "success" : ""}"><span style="width:${fpPct}%"></span></div><small>${fa(fpPct)}٪</small></div>` : ""}
-                      <div class="fec-foot"><span class="fec-go">${ico(solved ? "refresh" : "play")} ${solved ? "ویرایش و تلاش دوباره" : "ورود به کارگاه طراحی"}</span>${ico("chevronLeft")}</div>
-                    </a>`;
+                <h2>${ico("flow")} کارگاه فلوچارت <span class="count">${fa(exercises.length)} تمرین · ${fa(maxPts)} امتیاز</span></h2>
+                <p class="muted" style="font-size:.85rem">همه‌ی تمرین‌های این فصل به ترتیب سطح دشواری (آسان، متوسط و سخت) چیده شده‌اند.</p>
+                ${renderAdminChapterBar("flowchart")}
+                ${exercises.length ? `<div class="flow-card-grid" style="margin-top:16px">
+                  ${exercises.map((fl, i) => {
+                    const shortStmt = String(fl.statement || "الگوریتم این مسئله را در کارگاه فلوچارت طراحی و ارزیابی کنید.").replace(/\s+/g, " ").trim();
+                    const href = fl.kind === "server"
+                      ? (isAdmin() ? `/#/inspect/${encodeURIComponent(fl.id)}` : `/studio/${encodeURIComponent(fl.id)}`)
+                      : `/#/flowchart/${encodeURIComponent(fl.id)}`;
+                    return `<div class="flow-ex-card-wrap">
+                      ${isAdmin() ? `<div class="flow-card-adm">
+                        <button class="adm-mini-btn" type="button" data-adm-edit="${esc(fl.id)}" title="ویرایش سؤال">${ico("edit")}</button>
+                        <button class="adm-mini-btn danger" type="button" data-adm-del="${esc(fl.id)}" title="حذف سؤال">${ico("trash")}</button>
+                      </div>` : ""}
+                      <a class="flow-ex-card ${fl.solved ? "solved" : ""}" href="${href}" data-open-ex="${esc(fl.id)}">
+                        <div class="fec-top">
+                          <span class="fec-num">${fa(String(i + 1).padStart(2, "0"))}</span>
+                          ${diffBadge(fl.difficulty)}
+                          ${isAdmin() ? "" : `<span class="fec-state ${fl.solved ? "solved" : ""}">${ico(fl.solved ? "checkCircle" : "circle")} ${fl.solved ? "حل‌شده" : "حل نشده"}</span>`}
+                        </div>
+                        <h3>${esc(fl.title)}</h3>
+                        <p>${esc(shortStmt.length > 145 ? `${shortStmt.slice(0, 145)}…` : shortStmt)}</p>
+                        <div class="fec-tags">
+                          <span class="tag">${ico("star")} ${fa(fl.points)} امتیاز</span>
+                          ${fl.attempts ? `<span class="tag">${ico("history")} ${fa(fl.attempts)} تلاش</span>` : ""}
+                        </div>
+                        ${fl.attempts ? `<div class="fec-progress"><div class="progress ${fl.solved ? "success" : ""}"><span style="width:${fl.percent}%"></span></div><small>${fa(fl.percent)}٪</small></div>` : ""}
+                        <div class="fec-foot"><span class="fec-go">${ico(isAdmin() ? "eye" : fl.solved ? "refresh" : "play")} ${isAdmin() ? "بررسی و تست سؤال" : fl.solved ? "ویرایش و تلاش دوباره" : "ورود به کارگاه طراحی"}</span>${ico("chevronLeft")}</div>
+                      </a>
+                    </div>`;
                   }).join("")}
-                </div>
+                </div>` : `<div class="empty">${ico("flow")}<h3>تمرینی در این فصل وجود ندارد</h3></div>`}
               </div>
 
               <div class="row" style="justify-content:space-between;margin-top:34px;flex-wrap:wrap;gap:10px">
@@ -838,8 +1079,7 @@
               <h4>در این فصل</h4>
               <ol>
                 ${sections.map((s, i) => `<li><a href="#theory-${i}" data-scroll="theory-${i}"><i>${fa(i + 1)}.</i> ${esc(s.title)}</a></li>`).join("")}
-                ${serverFlows.length ? `<li><a href="#server-flows" data-scroll="server-flows">${ico("sparkles")} تمرین‌های رسمی سرور</a></li>` : ""}
-                <li><a href="#exercises" data-scroll="exercises">${ico("flow")} کارگاه فلوچارت آموزشی</a></li>
+                <li><a href="#exercises" data-scroll="exercises">${ico("flow")} کارگاه فلوچارت</a></li>
               </ol>
               <div class="toc-outcomes">
                 <h4>پس از این فصل می‌توانی</h4>
@@ -852,15 +1092,12 @@
           </div>
         </div>`;
 
-      bindChapterExtras(examples);
+      bindChapterExtras(ch.id, examples, exMapById);
       return;
     }
 
-    // Standard programming chapter
-    const probs = EDU_PROBLEMS.filter((p) => p.chapter === ch.id);
-    const pr = eduChapterProgress(ch.id);
-    const firstUnsolved = probs.find((p) => !store.isEduSolved(p.id)) || probs[0];
-    const grouped = DIFF_ORDER.map((k) => ({ key: k, items: probs.filter((p) => p.difficulty === k) })).filter((g) => g.items.length);
+    // Standard chapters — merge server + built-in seamlessly into the same difficulty groups
+    const grouped = DIFF_ORDER.map((k) => ({ key: k, items: exercises.filter((p) => p.difficulty === k) })).filter((g) => g.items.length);
 
     view.innerHTML = `
       <div class="shell">
@@ -874,7 +1111,7 @@
             <div class="row" style="gap:9px;margin-bottom:6px">
               <span class="badge badge-brand">فصل ${fa(ch.order)}</span>
               <span class="badge">${ico("clock")} ${fa(ch.minutes)} دقیقه</span>
-              <span class="badge">${ico("book")} ${fa(probs.length)} تمرین</span>
+              <span class="badge">${ico("book")} ${fa(exercises.length)} تمرین</span>
               <span class="badge">${esc(ch.level || "")}</span>
               ${ch.lang_note ? '<span class="badge badge-warn">فقط C++</span>' : ""}
             </div>
@@ -885,7 +1122,7 @@
             <span class="ring" style="--p:${pr.percent};--size:76px;--ring:8px"><b>${fa(pr.percent)}٪</b></span>
             <div>
               <div style="font-size:.78rem;color:var(--text-3);margin-bottom:6px">${fa(pr.solved)} از ${fa(pr.total)} تمرین</div>
-              ${firstUnsolved ? `<a class="btn btn-primary btn-sm" href="/#/problem/${encodeURIComponent(firstUnsolved.id)}">${ico("play")} ${pr.solved ? "ادامه‌ی تمرین‌ها" : "شروع فصل"}</a>` : ""}
+              ${firstUnsolved ? `<button class="btn btn-primary btn-sm" type="button" data-open-ex="${esc(firstUnsolved.id)}">${ico("play")} ${pr.solved ? "ادامه‌ی تمرین‌ها" : "شروع فصل"}</button>` : ""}
             </div>
           </div>
         </div>
@@ -895,8 +1132,8 @@
         ${kodiNote({
           title: `کودی: قبل از شروع «${ch.title}»`,
           text: `این فصل ${fa(sections.length)} سرفصل دارد. اول درس‌نامه را کامل بخوان، بعد مثال‌های حل‌شده را با کد پایتون و C++ مقایسه کن و در آخر سراغ تمرین‌ها برو.`,
-          points: ["جدول‌های مقایسه و بخش «اشتباه‌های رایج» را رد نکن.", "خروجی مثال‌ها را قبل از دیدن جواب حدس بزن.", "برای هر تمرین، اول خودت تلاش کن؛ بعد راهنما را باز کن."],
-          links: firstUnsolved ? [{ href: `/#/problem/${encodeURIComponent(firstUnsolved.id)}`, label: "شروع اولین تمرین", icon: "play" }] : [],
+          points: ["جدول‌های مقایسه و بخش «اشتباه‌های رایج» را رد نکن.", "خروجی مثال‌ها را قبل از دیدن جواب حدس بزن.", "تمرین‌ها بر اساس سطح دشواری دسته‌بندی شده‌اند."],
+          links: firstUnsolved && firstUnsolved.kind !== "server" ? [{ href: `/#/problem/${encodeURIComponent(firstUnsolved.id)}`, label: "شروع اولین تمرین", icon: "play" }] : [],
         })}
 
         <div class="chapter-layout">
@@ -920,10 +1157,7 @@
               ${kodiTip({ title: "قبل از دیدن جواب", text: "خروجی هر مثال را اول خودت حدس بزن، بعد تب Python و C++ را با هم مقایسه کن." })}
               <div class="stack">${examples.map((ex, i) => `
                 <div class="card example-card" data-example="${i}">
-                  <div class="example-head">
-                    <h3>${ico("code")} ${esc(ex.title)}</h3>
-                    <p>${esc(ex.body || "")}</p>
-                  </div>
+                  <div class="example-head"><h3>${ico("code")} ${esc(ex.title)}</h3><p>${esc(ex.body || "")}</p></div>
                   <div class="code-tabs">
                     <button class="code-tab active" type="button" data-ex="${i}" data-lang="cpp">C++</button>
                     <button class="code-tab" type="button" data-ex="${i}" data-lang="py">Python</button>
@@ -937,8 +1171,9 @@
                 </div>`).join("")}</div>` : ""}
 
             <div id="exercises" class="exercise-block">
-              <h2>${ico("target")} تمرین‌های فصل <span class="count">${fa(probs.length)} تمرین · ${fa(probs.reduce((s, p) => s + (p.points || 0), 0))} امتیاز</span></h2>
-              ${kodiTip({ title: "نوبت تمرین", text: "از آسان‌ها شروع کن؛ اگر جایی گیر کردی، اول خودت تلاش کن و بعد تب راهنما را باز کن." })}
+              <h2>${ico("target")} تمرین‌های فصل <span class="count">${fa(exercises.length)} تمرین · ${fa(exercises.reduce((s, p) => s + (p.points || 0), 0))} امتیاز</span></h2>
+              ${kodiTip({ title: "نوبت تمرین", text: "از آسان‌ها شروع کن؛ همه‌ی تمرین‌ها به ترتیب سطح دشواری اینجا قرار گرفته‌اند." })}
+              ${renderAdminChapterBar(ch.id)}
               ${grouped.map((g) => `
                 <div style="margin-top:22px">
                   <div class="row" style="justify-content:space-between;margin-bottom:9px">
@@ -947,16 +1182,24 @@
                   </div>
                   <p class="dim" style="font-size:.76rem;margin:0 0 10px">${DIFF_SUBS[g.key]}</p>
                   <div class="exercise-list">${g.items.map((prb) => {
-                    const done = store.isEduSolved(prb.id);
-                    return `<a class="exercise-row" href="/#/problem/${encodeURIComponent(prb.id)}">
-                      <span class="ex-status ${done ? "done" : ""}">${done ? ico("check") : ico("circle")}</span>
-                      <span class="ex-main"><b>${esc(prb.title)}</b><small>${(prb.topics || []).slice(0, 3).map(esc).join(" · ")}</small></span>
+                    const href = prb.kind === "server"
+                      ? (isAdmin() ? `/#/inspect/${encodeURIComponent(prb.id)}` : `/studio/${encodeURIComponent(prb.id)}`)
+                      : `/#/problem/${encodeURIComponent(prb.id)}`;
+                    return `<div class="exercise-row">
+                      <a href="${href}" data-open-ex="${esc(prb.id)}" style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;color:inherit">
+                        <span class="ex-status ${prb.solved ? "done" : ""}">${prb.solved ? ico("check") : ico("circle")}</span>
+                        <span class="ex-main"><b>${esc(prb.title)}</b><small>${(prb.topics || []).slice(0, 3).map(esc).join(" · ")}</small></span>
+                      </a>
                       <span class="ex-side">
                         ${prb.languages && prb.languages.length === 1 ? `<span class="tag">${prb.languages[0] === "cpp" ? "C++" : "Python"}</span>` : ""}
                         ${diffBadge(prb.difficulty)}
                         <span class="tag" style="min-width:44px;text-align:center">${fa(prb.points)} امتیاز</span>
+                        ${isAdmin() ? `<span class="adm-inline-actions">
+                          <button class="adm-mini-btn" type="button" data-adm-edit="${esc(prb.id)}" title="ویرایش">${ico("edit")}</button>
+                          <button class="adm-mini-btn danger" type="button" data-adm-del="${esc(prb.id)}" title="حذف">${ico("trash")}</button>
+                        </span>` : ""}
                       </span>
-                    </a>`;
+                    </div>`;
                   }).join("")}</div>
                 </div>`).join("")}
             </div>
@@ -984,10 +1227,10 @@
         </div>
       </div>`;
 
-    bindChapterExtras(examples);
+    bindChapterExtras(ch.id, examples, exMapById);
   }
 
-  function bindChapterExtras(examples) {
+  function bindChapterExtras(chId, examples, exMapById) {
     const exMap = new Map(examples.map((ex, i) => [i, ex]));
     view.querySelectorAll("[data-ex]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1013,13 +1256,438 @@
         document.getElementById(a.dataset.scroll)?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     });
-    view.querySelectorAll("[data-open-srv]").forEach((el) => {
-      el.addEventListener("click", () => openServerExercise(el.dataset.openSrv));
+    view.querySelectorAll("[data-open-ex]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        const item = exMapById.get(el.dataset.openEx);
+        if (!item) return;
+        ev.preventDefault();
+        openUnifiedExercise(item);
+      });
+    });
+    $("#ch-adm-add", view)?.addEventListener("click", () => {
+      openQuestionEditor("new", chapterToServerCatId(chId), () => renderChapter(chId));
+    });
+    view.querySelectorAll("[data-adm-edit]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const item = exMapById.get(btn.dataset.admEdit);
+        if (item) editAnyExercise(item, () => renderChapter(chId));
+      });
+    });
+    view.querySelectorAll("[data-adm-del]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const item = exMapById.get(btn.dataset.admDel);
+        if (item) deleteAnyExercise(item, () => renderChapter(chId));
+      });
     });
   }
 
   // =========================================================================
-  // Page 4: Educational Problem Workspace (#/problem/:id) — Splitter, Hints, Solution, Py/C++
+  // Page 4: Admin Exercise Inspector & Interactive Testbench (#/inspect/:id)
+  // Lets admin view, test-run (Flowchart or C++), check ALL test cases, edit, publish/hide, or delete any server question!
+  // =========================================================================
+  const DEFAULT_CPP = `#include <iostream>\nusing namespace std;\n\nint main() {\n    // کد تست را اینجا بنویسید\n    return 0;\n}\n`;
+
+  async function renderAdminInspect(id) {
+    setTitle("بررسی سؤال");
+    if (!isAdmin()) {
+      navigate("/admin");
+      return () => {};
+    }
+    view.innerHTML = `<div class="shell" style="padding-top:30px"><div class="skeleton" style="height:100px;border-radius:18px;margin-bottom:16px"></div><div class="skeleton" style="height:460px;border-radius:18px"></div></div>`;
+
+    let q;
+    try {
+      if (!adminUi.data) adminUi.data = await api("/api/admin");
+      q = await api(`/api/admin/question/${encodeURIComponent(id)}`);
+    } catch (err) {
+      view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:50px">${ico("warning")}<h3>سؤال بارگذاری نشد</h3><p>${esc(err.message)}</p><div class="row" style="justify-content:center;margin-top:14px"><a class="btn btn-primary" href="/admin">بازگشت به پنل مدیریت</a></div></div></div>`;
+      return () => {};
+    }
+
+    const cats = adminUi.data?.cats || [];
+    const cat = cats.find((c) => c.id === q.category);
+    const chId = serverCatToChapterId(q.category, cat?.name || "");
+    const chTitle = EDU_CH_MAP.get(chId)?.title || cat?.name || q.category;
+    const isFlow = cat?.mode === "flow" || /فلوچارت|flowchart/i.test(cat?.name || "");
+    const cases = Array.isArray(q.cases) ? q.cases : [];
+    const sampleInputs = formatScalarList(cases[0]?.inputs || []);
+    const sampleOutputs = formatScalarList(cases[0]?.outputs || []);
+
+    setTitle(`${q.title} | بررسی مدیر`);
+
+    const casesHtml = (results = null) => cases.map((c, idx) => {
+      const r = results?.[idx];
+      const cls = r ? (r.ok ? "ok" : "fail") : "";
+      return `<div class="inspect-case-chip ${cls}">
+        <span class="tnum"><b>${fa(idx + 1)}</b></span>
+        <div><small class="dim">ورودی:</small> <code dir="ltr">${esc(formatScalarList(c.inputs))}</code></div>
+        <div><small class="dim">انتظار:</small> <code dir="ltr">${esc(formatScalarList(c.outputs))}</code>${r && !r.ok ? `<div><small style="color:var(--danger)">خروجی: ${esc(r.error || formatScalarList(r.actual) || "(خالی)")}</small></div>` : ""}</div>
+        <span>${r ? (r.ok ? '<span class="badge badge-success">✓ قبول</span>' : '<span class="badge badge-danger">✗ خطا</span>') : (idx === 0 ? '<span class="badge badge-brand">نمونه</span>' : '<span class="tag">پنهان</span>')}</span>
+      </div>`;
+    }).join("");
+
+    const topbarHtml = `
+      <div class="ws-topbar flow-topbar">
+        <a class="btn btn-sm btn-ghost" href="/#/chapter/${encodeURIComponent(chId)}">${ico("arrowRight")} بازگشت به فصل ${esc(chTitle)}</a>
+        <div class="ws-title">
+          <h1>${esc(q.title)}</h1>
+          <div class="ws-meta">
+            <span class="badge ${q.live ? "badge-success" : "badge-warn"}">${q.live ? "منتشرشده" : "پیش‌نویس"}</span>
+            ${diffBadge(q.level)}
+            <span class="tag">${esc(chTitle)}</span>
+            <span class="tag">${fa(cases.length)} آزمون</span>
+            <span class="badge badge-brand">حالت بررسی و تست مدیر</span>
+          </div>
+        </div>
+        <div class="ws-tools">
+          <button class="btn btn-sm btn-outline" id="ins-edit" type="button">${ico("edit")} ویرایش سؤال</button>
+          <button class="btn btn-sm ${q.live ? "btn-outline" : "btn-primary"}" id="ins-toggle" type="button">${q.live ? `${ico("eyeOff")} مخفی` : `${ico("check")} انتشار`}</button>
+          <button class="btn btn-sm btn-ghost flow-danger" id="ins-del" type="button">${ico("trash")} حذف</button>
+        </div>
+      </div>`;
+
+    let disposeInner = () => {};
+
+    if (isFlow) {
+      const draftKey = `codino:adm_inspect_flow:${q.id}`;
+      let initGraph = null;
+      try {
+        const s = JSON.parse(localStorage.getItem(draftKey) || "null");
+        if (s?.nodes?.length) initGraph = s;
+      } catch { /* ignore */ }
+      if (!initGraph) {
+        initGraph = {
+          nodes: [
+            { id: "n_start", type: "start", x: 150, y: 30, text: "شروع" },
+            { id: "n_end", type: "end", x: 150, y: 240, text: "پایان" },
+          ],
+          edges: [],
+        };
+      }
+
+      view.innerHTML = `
+        <div class="shell flow-page">
+          ${topbarHtml}
+          <div class="flow-brief card">
+            <div class="flow-brief-main">
+              <span class="eyebrow">${ico("book")} صورت مسئله</span>
+              <p style="white-space:pre-wrap">${esc(q.body)}</p>
+              <div class="sync-syntax-box">
+                <b>تست مستقیم فلوچارت توسط مدیر (هم‌ارز موتور سرور):</b>
+                ورودی: <code>input x</code> · خروجی: <code>print x</code> · پردازش: <code>s = s + x</code> · شرط: <code>x &gt; 0</code> (با فلش‌های <code>بله</code> و <code>خیر</code>)
+              </div>
+              <div class="inspect-cases-wrap">
+                <h4>آزمون‌های ثبت‌شده برای این سؤال (${fa(cases.length)} آزمون)</h4>
+                <div id="ins-cases">${casesHtml()}</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="ins-verdict" hidden></div>
+
+          <div class="flow-layout">
+            <aside class="flow-tool card">
+              <div class="flow-tool-group">
+                <h4>افزودن بلوک</h4>
+                <div class="flow-tool-grid">
+                  ${["start", "end", "io", "process", "decision"].map((k) => `<button class="flow-tool-btn" type="button" data-add="${k}">${shapePreviewSvg(k)}<span>${NODE_SPECS[k].label}</span></button>`).join("")}
+                </div>
+              </div>
+              <div class="flow-tool-group">
+                <h4>آزمایش فلوچارت</h4>
+                <div class="flow-tool-list">
+                  <button class="flow-tool-action" type="button" id="ins-flow-run">${ico("play")} اجرای آزمایشی</button>
+                  <button class="flow-tool-action" type="button" id="ins-flow-testall">${ico("checkCircle")} تست روی همه‌ی آزمون‌ها</button>
+                  <button class="flow-tool-action" type="button" id="ins-undo" disabled>${ico("undo")} واگرد</button>
+                  <button class="flow-tool-action" type="button" id="ins-redo" disabled>${ico("redo")} ازنو</button>
+                  <button class="flow-tool-action flow-danger" type="button" id="ins-del-sel">${ico("trash")} حذف انتخاب</button>
+                </div>
+              </div>
+              <div class="flow-tool-group">
+                <h4>نمایش</h4>
+                <div class="flow-zoom-row">
+                  <button class="flow-tool-action" type="button" id="ins-zout">−</button>
+                  <span id="ins-zlabel">۱۰۰٪</span>
+                  <button class="flow-tool-action" type="button" id="ins-zin">+</button>
+                </div>
+                <button class="flow-tool-action" type="button" id="ins-fit">${ico("maximize")} نمایش کامل</button>
+              </div>
+            </aside>
+
+            <section class="flow-canvas-panel card">
+              <div class="flow-canvas-head">
+                <span>برای اتصال، از نقطه‌های بلوک مبدأ به مقصد بکشید.</span>
+                <span id="ins-counts"></span>
+              </div>
+              <div class="flow-canvas" id="ins-canvas"></div>
+            </section>
+
+            <aside class="flow-props card" id="ins-props"></aside>
+          </div>
+
+          <div class="studio-io" style="margin-top:14px">
+            <div class="card">
+              <div class="studio-io-head">
+                <label for="ins-stdin">ورودی آزمایشی (عددها با فاصله)</label>
+                <button class="btn btn-sm btn-outline" id="ins-use-sample" type="button">درج نمونه</button>
+              </div>
+              <textarea id="ins-stdin" dir="ltr" spellcheck="false" style="width:100%;min-height:90px;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);font-family:var(--mono)">${esc(sampleInputs)}</textarea>
+            </div>
+            <div class="card">
+              <div class="studio-io-head"><b>خروجی و گام‌ها</b><span id="ins-run-st" class="dim">آماده</span></div>
+              <pre class="studio-out code-hl" id="ins-out" dir="ltr"></pre>
+              <div class="sync-trace-box" id="ins-trace-box" hidden>
+                <h4>گام‌های اجرا</h4>
+                <ul class="sync-trace-list" id="ins-trace-list"></ul>
+              </div>
+            </div>
+          </div>
+        </div>`;
+
+      const propsEl = $("#ins-props", view);
+      const countsEl = $("#ins-counts", view);
+      const zLbl = $("#ins-zlabel", view);
+      const undoBtn = $("#ins-undo", view);
+      const redoBtn = $("#ins-redo", view);
+      const stdinEl = $("#ins-stdin", view);
+      const outEl = $("#ins-out", view);
+      const traceBox = $("#ins-trace-box", view);
+      const traceList = $("#ins-trace-list", view);
+      const runSt = $("#ins-run-st", view);
+      const verdictEl = $("#ins-verdict", view);
+      const casesBox = $("#ins-cases", view);
+
+      const canvas = new FlowchartCanvas($("#ins-canvas", view), {
+        data: initGraph,
+        strictServer: true,
+        onZoom: (z) => { zLbl.textContent = `${fa(Math.round(z * 100))}٪`; },
+        onChange: (g, meta) => {
+          undoBtn.disabled = !meta.canUndo;
+          redoBtn.disabled = !meta.canRedo;
+          countsEl.textContent = `${fa(meta.nodes)} بلوک · ${fa(meta.edges)} اتصال`;
+          try { localStorage.setItem(draftKey, JSON.stringify(g)); } catch { /* ignore */ }
+        },
+        onSelect: (sel) => paintInspectProps(sel),
+      });
+
+      function paintInspectProps(sel) {
+        if (!sel) {
+          propsEl.innerHTML = `<div class="flow-props-empty">${ico("flow")}<h3>تنظیمات بلوک</h3><p>روی هر بلوک یا فلش کلیک کنید تا دستور یا برچسب آن را بنویسید.</p></div>`;
+          return;
+        }
+        if (sel.kind === "node") {
+          const n = sel.node;
+          propsEl.innerHTML = `
+            <div class="flow-prop-head"><span class="flow-type-badge type-${n.type}">${esc(NODE_SPECS[n.type].label)}</span></div>
+            <label class="form-label" for="ifp-text">دستور بلوک</label>
+            <textarea id="ifp-text" class="input flow-textarea" dir="ltr" rows="3" maxlength="200">${esc(n.text)}</textarea>
+            <div class="flow-prop-actions">
+              <button class="btn btn-sm btn-primary" type="button" data-iprop="connect">اتصال</button>
+              <button class="btn btn-sm btn-ghost flow-danger" type="button" data-iprop="delete">حذف</button>
+            </div>`;
+          const ta = $("#ifp-text", propsEl);
+          ta.addEventListener("focus", () => canvas.beginTextEdit());
+          ta.addEventListener("input", () => canvas.setNodeText(n.id, ta.value));
+          ta.addEventListener("blur", () => canvas.endTextEdit());
+          propsEl.querySelectorAll("[data-iprop]").forEach((b) => b.addEventListener("click", () => {
+            if (b.dataset.iprop === "connect") canvas.beginLink(n.id);
+            else canvas.deleteSelection();
+          }));
+          return;
+        }
+        const e = sel.edge;
+        propsEl.innerHTML = `
+          <div class="flow-prop-head"><span class="flow-type-badge">اتصال</span></div>
+          <label class="form-label" for="ifp-lbl">برچسب مسیر</label>
+          <input id="ifp-lbl" class="input" maxlength="24" value="${esc(e.label)}" placeholder="بله / خیر">
+          <div class="flow-quick-labels">
+            <button class="btn btn-sm btn-outline" type="button" data-ilbl="بله">بله</button>
+            <button class="btn btn-sm btn-outline" type="button" data-ilbl="خیر">خیر</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-ilbl="">خالی</button>
+          </div>
+          <div class="flow-prop-actions">
+            <button class="btn btn-sm btn-ghost flow-danger" type="button" data-iprop="delete">حذف اتصال</button>
+          </div>`;
+        const inp = $("#ifp-lbl", propsEl);
+        inp.addEventListener("focus", () => canvas.beginTextEdit());
+        inp.addEventListener("input", () => canvas.setEdgeLabel(e.id, inp.value));
+        inp.addEventListener("blur", () => canvas.endTextEdit());
+        propsEl.querySelectorAll("[data-ilbl]").forEach((b) => b.addEventListener("click", () => {
+          canvas.beginTextEdit(); canvas.setEdgeLabel(e.id, b.dataset.ilbl); canvas.endTextEdit(); inp.value = b.dataset.ilbl;
+        }));
+        $('[data-iprop="delete"]', propsEl).addEventListener("click", () => canvas.deleteSelection());
+      }
+
+      paintInspectProps(null);
+      countsEl.textContent = `${fa(canvas.data.nodes.length)} بلوک · ${fa(canvas.data.edges.length)} اتصال`;
+      $$("[data-add]", view).forEach((b) => b.addEventListener("click", () => canvas.addNode(b.dataset.add)));
+      undoBtn.addEventListener("click", () => canvas.undo());
+      redoBtn.addEventListener("click", () => canvas.redo());
+      $("#ins-del-sel", view).addEventListener("click", () => canvas.deleteSelection());
+      $("#ins-fit", view).addEventListener("click", () => canvas.fit());
+      $("#ins-zin", view).addEventListener("click", () => canvas.zoomBy(1.15));
+      $("#ins-zout", view).addEventListener("click", () => canvas.zoomBy(0.85));
+      $("#ins-use-sample", view).addEventListener("click", () => { stdinEl.value = sampleInputs; stdinEl.focus(); });
+
+      $("#ins-flow-run", view).addEventListener("click", () => {
+        verdictEl.hidden = true;
+        try {
+          const raw = stdinEl.value.replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 1776)).trim();
+          const inps = raw ? raw.split(/[\s,،]+/).filter(Boolean).map((t) => {
+            const num = Number(t);
+            if (!Number.isFinite(num)) throw new Error(`ورودی «${t}» عدد معتبر نیست.`);
+            return num;
+          }) : [];
+          const res = runScalarFlowchart(canvas.getData(), inps);
+          outEl.innerHTML = res.outputs.length ? highlightData(res.outputs.map(String).join("\n")) : esc("(خروجی چاپ نشد)");
+          canvas.setTracedNodes(res.steps.map((s) => s[0]));
+          traceBox.hidden = !res.steps.length;
+          traceList.innerHTML = res.steps.map(([nid, note], i) => `<li><span class="sync-trace-step-n">${fa(i + 1)}</span><span>${esc(canvas.data.nodes.find((u) => u.id === nid)?.text || nid)}</span><span class="sync-trace-note" style="margin-inline-start:auto">${esc(note)}</span></li>`).join("");
+          runSt.textContent = "اجرا شد";
+          verdictEl.hidden = false;
+          verdictEl.className = "sync-verdict info";
+          verdictEl.textContent = `اجرای آزمایشی در ${fa(res.steps.length)} گام انجام شد.`;
+        } catch (err) {
+          runSt.textContent = "خطا";
+          outEl.textContent = err.message;
+          verdictEl.hidden = false;
+          verdictEl.className = "sync-verdict err";
+          verdictEl.textContent = err.message;
+        }
+      });
+
+      $("#ins-flow-testall", view).addEventListener("click", () => {
+        const res = testScalarFlowchart(canvas.getData(), cases);
+        casesBox.innerHTML = casesHtml(res.results);
+        verdictEl.hidden = false;
+        verdictEl.className = `sync-verdict ${res.allPassed ? "ok" : "err"}`;
+        verdictEl.textContent = res.allPassed
+          ? `✓ فلوچارت در همه‌ی ${fa(res.total)} آزمون قبول شد.`
+          : `${fa(res.passed)} از ${fa(res.total)} آزمون پاس شد؛ جزئیات در لیست آزمون‌های بالا مشخص است.`;
+      });
+
+      disposeInner = () => canvas.destroy();
+    } else {
+      // C++ Server Question Inspector + Local JSCPP Testbench
+      view.innerHTML = `
+        <div class="shell workspace">
+          ${topbarHtml}
+          <div id="ins-verdict" hidden></div>
+          <div class="studio-workspace" style="margin-top:12px">
+            <article class="card studio-brief">
+              <span class="eyebrow">${ico("book")} صورت مسئله</span>
+              <div class="studio-statement" style="margin-top:10px">${esc(q.body)}</div>
+              <div class="inspect-cases-wrap">
+                <h4>آزمون‌های ثبت‌شده (${fa(cases.length)} آزمون)</h4>
+                <div id="ins-cases">${casesHtml()}</div>
+              </div>
+            </article>
+
+            <section class="studio-pane">
+              <div class="card studio-editor-card">
+                <div class="studio-editor" id="ins-cpp-editor"></div>
+                <div class="studio-actions">
+                  <button class="btn btn-outline" id="ins-cpp-run" type="button">${ico("play")} اجرای کد</button>
+                  <button class="btn btn-primary" id="ins-cpp-testall" type="button">${ico("checkCircle")} تست روی همه‌ی آزمون‌ها</button>
+                </div>
+              </div>
+              <div class="studio-io">
+                <div class="card">
+                  <div class="studio-io-head">
+                    <label for="ins-cpp-stdin">ورودی آزمایشی</label>
+                    <button class="btn btn-sm btn-outline" id="ins-cpp-sample" type="button">درج نمونه</button>
+                  </div>
+                  <textarea id="ins-cpp-stdin" dir="ltr" spellcheck="false" style="width:100%;min-height:90px;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);font-family:var(--mono)">${esc(sampleInputs)}</textarea>
+                </div>
+                <div class="card">
+                  <div class="studio-io-head"><b>خروجی</b><span id="ins-cpp-st" class="dim">آماده</span></div>
+                  <pre class="studio-out code-hl" id="ins-cpp-out" dir="ltr"></pre>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>`;
+
+      const stdinEl = $("#ins-cpp-stdin", view);
+      const outEl = $("#ins-cpp-out", view);
+      const stEl = $("#ins-cpp-st", view);
+      const verdictEl = $("#ins-verdict", view);
+      const casesBox = $("#ins-cases", view);
+
+      const editor = mountEditor($("#ins-cpp-editor", view), {
+        value: DEFAULT_CPP,
+        language: "cpp",
+        fontSize: store.fontSize,
+        runtimeLabel: "JSCPP (تست مدیر)",
+        onRun: () => $("#ins-cpp-run", view).click(),
+      });
+
+      $("#ins-cpp-sample", view).addEventListener("click", () => { stdinEl.value = sampleInputs; stdinEl.focus(); });
+      $("#ins-cpp-run", view).addEventListener("click", async () => {
+        stEl.textContent = "در حال اجرا…";
+        verdictEl.hidden = true;
+        const r = await runCpp(editor.getValue(), stdinEl.value);
+        stEl.textContent = r.ok ? "اجرا شد" : "خطا";
+        outEl.innerHTML = r.ok ? highlightData(r.stdout || "(خالی)") : esc(r.stderr || r.error);
+      });
+      $("#ins-cpp-testall", view).addEventListener("click", async () => {
+        stEl.textContent = "در حال تست…";
+        verdictEl.hidden = true;
+        const results = [];
+        let passed = 0;
+        for (let i = 0; i < cases.length; i += 1) {
+          const c = cases[i];
+          const r = await runCpp(editor.getValue(), formatScalarList(c.inputs) + "\n");
+          const expToks = (c.outputs || []).flatMap((v) => String(v).trim().split(/\s+/).filter(Boolean));
+          const actToks = String(r.stdout || "").trim().split(/\s+/).filter(Boolean);
+          let ok = r.ok && expToks.length === actToks.length;
+          if (ok) {
+            for (let j = 0; j < expToks.length; j += 1) {
+              if (expToks[j] === actToks[j]) continue;
+              const na = Number(actToks[j]), nb = Number(expToks[j]);
+              if (!Number.isFinite(na) || !Number.isFinite(nb) || Math.abs(na - nb) > 1e-6 * Math.max(1, Math.abs(nb))) { ok = false; break; }
+            }
+          }
+          if (ok) passed += 1;
+          results.push({ index: i, ok, inputs: c.inputs, expected: c.outputs, actual: [String(r.stdout || "").trim()], error: r.ok ? "" : (r.stderr || r.error) });
+        }
+        casesBox.innerHTML = casesHtml(results);
+        stEl.textContent = `${fa(passed)}/${fa(cases.length)}`;
+        verdictEl.hidden = false;
+        verdictEl.className = `sync-verdict ${passed === cases.length ? "ok" : "err"}`;
+        verdictEl.textContent = passed === cases.length
+          ? `✓ کد روی همه‌ی ${fa(cases.length)} آزمون قبول شد.`
+          : `${fa(passed)} از ${fa(cases.length)} آزمون پاس شد.`;
+      });
+
+      disposeInner = () => editor.dispose();
+    }
+
+    // Topbar admin actions
+    $("#ins-edit", view).addEventListener("click", () => openQuestionEditor(q.id, null, () => renderAdminInspect(q.id)));
+    $("#ins-toggle", view).addEventListener("click", async (ev) => {
+      ev.currentTarget.disabled = true;
+      try {
+        await api("/api/admin/bulk", { method: "POST", body: { ids: [q.id], action: q.live ? "hide" : "publish", category: q.category } });
+        await refreshState();
+        toast(q.live ? "تبدیل به پیش‌نویس شد" : "سؤال منتشر شد", "", "success", 2400);
+        await renderAdminInspect(q.id);
+      } catch (err) { ev.currentTarget.disabled = false; toast("خطا", err.message, "error"); }
+    });
+    $("#ins-del", view).addEventListener("click", async () => {
+      const ok = await deleteAnyExercise({ id: q.id, title: q.title, kind: "server" }, () => navigate(`#/chapter/${encodeURIComponent(chId)}`));
+      if (ok) disposeInner();
+    });
+
+    return () => disposeInner();
+  }
+
+  // =========================================================================
+  // Page 5: Built-in Code Problem Workspace (#/problem/:id) + Admin Controls
   // =========================================================================
   const VERDICT_META = {
     accepted: { label: "پاسخ درست", cls: "ok" },
@@ -1031,12 +1699,13 @@
   };
 
   function renderEduProblem(id) {
-    const detail = snapshot.problemDetails?.[id];
-    const prob = detail?.problem;
-    if (!prob) {
-      view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:40px">${ico("warning")}<h3>تمرین پیدا نشد</h3><p>این تمرین در مجموعه تمرین‌های آموزشی یافت نشد.</p><div class="row" style="justify-content:center;margin-top:14px"><a class="btn btn-primary" href="/#/problems">بازگشت به بانک تمرین‌ها</a></div></div></div>`;
+    const baseDetail = snapshot.problemDetails?.[id];
+    const overrideProb = getEduProblemById(id);
+    if (!baseDetail?.problem || !overrideProb) {
+      view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:40px">${ico("warning")}<h3>تمرین پیدا نشد</h3><p>این تمرین حذف شده یا وجود ندارد.</p><div class="row" style="justify-content:center;margin-top:14px"><a class="btn btn-primary" href="/#/problems">بازگشت به بانک تمرین‌ها</a></div></div></div>`;
       return () => {};
     }
+    const prob = { ...baseDetail.problem, ...overrideProb };
 
     const langs = prob.languages && prob.languages.length ? prob.languages : ["cpp", "py"];
     let lang = langs.includes(store.language) ? store.language : langs[0];
@@ -1073,12 +1742,14 @@
               <span>${ico("book")} <a href="/#/chapter/${encodeURIComponent(prob.chapter)}">${esc(prob.chapter_title)}</a></span>
               ${diffBadge(prob.difficulty)}
               <span>${ico("star")} ${fa(prob.points)} امتیاز</span>
-              <span>${ico("target")} تمرین ${fa(prob.position)} از ${fa(prob.chapter_problem_count)}</span>
               <span>${ico("clock")} ${fa(prob.time_limit || 2)} ثانیه</span>
               <span>${ico("shield")} ${fa(prob.test_count || (snapshot.judgeTests?.[prob.id]?.length || 0))} تست</span>
             </div>
           </div>
           <div class="ws-tools">
+            ${isAdmin() ? `
+              <button class="btn btn-sm btn-outline" id="edu-adm-edit" type="button">${ico("edit")} ویرایش</button>
+              <button class="btn btn-sm btn-ghost flow-danger" id="edu-adm-del" type="button">${ico("trash")} حذف</button>` : ""}
             ${prob.prev ? `<a class="btn btn-sm btn-outline" href="/#/problem/${encodeURIComponent(prob.prev.id)}" title="${esc(prob.prev.title)}">${ico("chevronRight")} قبلی</a>` : ""}
             ${prob.next ? `<a class="btn btn-sm btn-outline" href="/#/problem/${encodeURIComponent(prob.next.id)}" title="${esc(prob.next.title)}">بعدی ${ico("chevronLeft")}</a>` : ""}
             <button class="btn btn-sm ${bookmarked ? "btn-primary" : "btn-outline"}" id="bookmark-btn" type="button">${ico("bookmark")} <span>${bookmarked ? "ذخیره شده" : "ذخیره"}</span></button>
@@ -1115,7 +1786,6 @@
             </div>
             <div class="editor-host" id="editor-host"></div>
             <div class="editor-actions">
-              <div class="offline-code-note">${ico("info")} تمرین آموزشی فصل: اجرای C++ با JSCPP در مرورگر انجام می‌شود (پیشنهاد کد با Ctrl+Space). برای اجرای Python، پوشه‌ی <code>Codino/vendor/skulpt</code> را داخل <code>Codino/js/skulpt</code> کپی کنید.</div>
               <button class="btn btn-outline" id="run-btn" type="button">${ico("play")} اجرای کد</button>
               <button class="btn btn-primary" id="submit-btn" type="button">${ico("send")} ارسال و داوری</button>
               <span class="dim" id="action-state" style="font-size:.72rem;margin-inline-start:auto">Ctrl+Enter اجرا · Ctrl+Space پیشنهاد کد</span>
@@ -1143,6 +1813,9 @@
           </section>
         </div>
       </div>`;
+
+    $("#edu-adm-edit", view)?.addEventListener("click", () => openEduEditorModal({ id: prob.id, kind: "edu_code", title: prob.title, difficulty: prob.difficulty, points: prob.points }, () => renderEduProblem(id)));
+    $("#edu-adm-del", view)?.addEventListener("click", () => deleteAnyExercise({ id: prob.id, kind: "edu_code", title: prob.title }, () => navigate(`#/chapter/${encodeURIComponent(prob.chapter)}`)));
 
     const paneBody = $("#pane-body", view);
     const consoleBody = $("#console-body", view);
@@ -1178,7 +1851,7 @@
       const samples = prob.samples || [];
       paneBody.innerHTML = `
         ${solved ? `<div class="solved-banner">${ico("checkCircle")} این تمرین را قبلاً حل کرده‌ای. می‌توانی دوباره امتحان کنی یا راه‌حل را ببینی.</div>` : ""}
-        ${solved ? "" : kodiNote({ compact: true, title: "کودی: قبل از کدنویسی", text: "صورت مسئله و نمونه‌ها را بخوان، ورودی دلخواه را در جعبه‌ی stdin بگذار و اول «اجرای کد» را بزن. تب «راهنما» هم قدم‌به‌قدم کمکت می‌کند.", className: "problem-mascot-note" })}
+        ${solved ? "" : kodiNote({ compact: true, title: "کودی: قبل از کدنویسی", text: "صورت مسئله و نمونه‌ها را بخوان، ورودی دلخواه را در جعبه‌ی stdin بگذار و اول «اجرای کد» را بزن.", className: "problem-mascot-note" })}
         ${prob.scenario ? `<div class="problem-scenario"><div class="ps-head">${ico("book")} سناریو</div><p>${prob.scenario}</p></div>` : ""}
         <div class="prose statement-block">${prob.statement || ""}</div>
         <div class="io-grid">
@@ -1200,17 +1873,15 @@
               </div>
             </div>`).join("")}
         </div>` : ""}`;
-      paneBody.querySelectorAll("[data-load-sample]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const sm = samples[Number(btn.dataset.loadSample)];
-          if (!sm) return;
-          stdinEl.value = sm.input;
-          stdinHl?.refresh();
-          stdinBox.classList.add("open");
-          $("#stdin-head", view).setAttribute("aria-expanded", "true");
-          toast("ورودی نمونه بارگذاری شد", "", "info", 2000);
-        });
-      });
+      paneBody.querySelectorAll("[data-load-sample]").forEach((btn) => btn.addEventListener("click", () => {
+        const sm = samples[Number(btn.dataset.loadSample)];
+        if (!sm) return;
+        stdinEl.value = sm.input;
+        stdinHl?.refresh();
+        stdinBox.classList.add("open");
+        $("#stdin-head", view).setAttribute("aria-expanded", "true");
+        toast("ورودی نمونه بارگذاری شد", "", "info", 2000);
+      }));
     }
 
     function renderHints() {
@@ -1261,26 +1932,18 @@
           </div>
         </div>
         <button class="btn btn-outline btn-sm" type="button" id="use-solution" style="margin-top:12px">${ico("copy")} قرار دادن در ویرایشگر</button>`;
-      paneBody.querySelectorAll("[data-sol-lang]").forEach((b) => {
-        b.addEventListener("click", () => {
-          const sl = b.dataset.solLang;
-          paneBody.querySelectorAll("[data-sol-lang]").forEach((x) => x.classList.toggle("active", x === b));
-          paneBody.querySelectorAll("[data-sol-code]").forEach((x) => { x.hidden = x.dataset.solCode !== sl; });
-        });
-      });
+      paneBody.querySelectorAll("[data-sol-lang]").forEach((b) => b.addEventListener("click", () => {
+        const sl = b.dataset.solLang;
+        paneBody.querySelectorAll("[data-sol-lang]").forEach((x) => x.classList.toggle("active", x === b));
+        paneBody.querySelectorAll("[data-sol-code]").forEach((x) => { x.hidden = x.dataset.solCode !== sl; });
+      }));
       $("#copy-sol-btn", paneBody)?.addEventListener("click", () => {
         const vis = [...paneBody.querySelectorAll("[data-sol-code]")].find((x) => !x.hidden);
         copyText(vis?.textContent || "", "راه‌حل کپی شد");
       });
       $("#use-solution", paneBody)?.addEventListener("click", () => {
         const code = lang === "cpp" ? (solution.solution_cpp || solution.solution_py) : (solution.solution_py || solution.solution_cpp);
-        if (code) {
-          editor.setValue(code);
-          drafts.set(lang, code);
-          store.setDraft(prob.id, lang, code);
-          toast("راه‌حل در ویرایشگر قرار گرفت", "", "info", 2400);
-          switchPtab("desc");
-        }
+        if (code) { editor.setValue(code); drafts.set(lang, code); store.setDraft(prob.id, lang, code); toast("راه‌حل در ویرایشگر قرار گرفت", "", "info", 2400); switchPtab("desc"); }
       });
     }
 
@@ -1295,52 +1958,33 @@
     function paintConsole() {
       if (!lastResult) return;
       if (lastResult.type === "run") {
-        if (ctab === "tests") {
-          consoleBody.className = "console-body";
-          consoleBody.innerHTML = '<div class="console-empty">برای داوری همه‌ی تست‌ها، دکمه‌ی «ارسال و داوری» را بزن.</div>';
-          return;
-        }
-        if (ctab === "stderr") {
-          consoleBody.className = "console-body stderr";
-          consoleBody.textContent = lastResult.stderr || "خطایی ثبت نشد.";
-          return;
-        }
+        if (ctab === "tests") { consoleBody.className = "console-body"; consoleBody.innerHTML = '<div class="console-empty">برای داوری همه‌ی تست‌ها، دکمه‌ی «ارسال و داوری» را بزن.</div>'; return; }
+        if (ctab === "stderr") { consoleBody.className = "console-body stderr"; consoleBody.textContent = lastResult.stderr || "خطایی ثبت نشد."; return; }
         consoleBody.className = "console-body";
-        if (lastResult.compile_error) {
-          consoleBody.innerHTML = `<span class="console-err">${esc(lastResult.stderr || "خطای کامپایل")}</span>`;
-          return;
-        }
+        if (lastResult.compile_error) { consoleBody.innerHTML = `<span class="console-err">${esc(lastResult.stderr || "خطای کامپایل")}</span>`; return; }
         let html = lastResult.stdout ? highlightData(lastResult.stdout) : esc("برنامه خروجی‌ای تولید نکرد.");
         if (lastResult.timed_out && !lastResult.stderr) html += esc("\n⏱ زمان اجرا به پایان رسید.");
         if (lastResult.stderr) html += `<span class="console-err">${esc(lastResult.stderr)}</span>`;
         consoleBody.innerHTML = html;
         return;
       }
-
       if (ctab === "output") {
         consoleBody.className = lastResult.verdict === "compile_error" ? "console-body stderr" : "console-body";
-        consoleBody.textContent = lastResult.verdict === "compile_error"
-          ? (lastResult.compile_message || lastResult.message)
-          : lastResult.verdict === "accepted"
-          ? `همه‌ی ${fa(lastResult.total)} تست با موفقیت پاس شد.\nزمان کل: ${fa(lastResult.time_ms)} میلی‌ثانیه\nامتیاز این تمرین: ${fa(prob.points)}`
+        consoleBody.textContent = lastResult.verdict === "compile_error" ? (lastResult.compile_message || lastResult.message)
+          : lastResult.verdict === "accepted" ? `همه‌ی ${fa(lastResult.total)} تست با موفقیت پاس شد.\nزمان کل: ${fa(lastResult.time_ms)} میلی‌ثانیه`
           : `${fa(lastResult.passed)} از ${fa(lastResult.total)} تست پاس شد. تب «تست‌ها» را ببین.`;
         return;
       }
       if (ctab === "stderr") {
         const errs = (lastResult.results || []).filter((r) => r.stderr);
         consoleBody.className = "console-body stderr";
-        consoleBody.textContent = lastResult.verdict === "compile_error"
-          ? (lastResult.compile_message || "خطای کامپایل")
+        consoleBody.textContent = lastResult.verdict === "compile_error" ? (lastResult.compile_message || "خطای کامپایل")
           : errs.length ? errs.map((r) => `— تست ${r.index + 1}\n${r.stderr}`).join("\n\n") : "خطای زمان اجرا ثبت نشده است.";
         return;
       }
-
       consoleBody.className = "console-body tests";
       const rows = lastResult.results || [];
-      if (!rows.length) {
-        consoleBody.innerHTML = `<div class="console-empty">${lastResult.verdict === "compile_error" ? "کد کامپایل نشد." : "نتیجه‌ی تستی موجود نیست."}</div>`;
-        return;
-      }
+      if (!rows.length) { consoleBody.innerHTML = '<div class="console-empty">نتیجه‌ی تستی موجود نیست.</div>'; return; }
       consoleBody.innerHTML = `<div class="test-list">
         <div class="row" style="justify-content:space-between;margin-bottom:4px;font-size:.76rem;color:var(--text-3)">
           <span>${fa(lastResult.passed)} از ${fa(lastResult.total)} تست پاس شد</span>
@@ -1365,12 +2009,10 @@
           </div>`;
         }).join("")}
       </div>`;
-      consoleBody.querySelectorAll("[data-toggle-test]").forEach((row) => {
-        row.addEventListener("click", () => {
-          const det = row.parentElement.querySelector(".test-detail");
-          if (det) det.hidden = !det.hidden;
-        });
-      });
+      consoleBody.querySelectorAll("[data-toggle-test]").forEach((row) => row.addEventListener("click", () => {
+        const det = row.parentElement.querySelector(".test-detail");
+        if (det) det.hidden = !det.hidden;
+      }));
     }
 
     function switchCtab(next) {
@@ -1401,17 +2043,11 @@
         statusTxt.textContent = res.compile_error ? "خطای کامپایل" : hasErr ? "پایان با خطا" : "اجرا شد";
         verdictBar.hidden = false;
         verdictBar.className = `verdict-bar ${hasErr ? "failed" : "info"}`;
-        verdictBar.innerHTML = `${ico(hasErr ? "warning" : "terminal")} <span>${res.compile_error ? "کد کامپایل نشد" : hasErr ? "برنامه با خطا تمام شد" : "اجرا با موفقیت انجام شد"}</span>
-          <small style="margin-inline-start:auto">${fa(res.time_ms)}ms</small>`;
+        verdictBar.innerHTML = `${ico(hasErr ? "warning" : "terminal")} <span>${res.compile_error ? "کد کامپایل نشد" : hasErr ? "برنامه با خطا تمام شد" : "اجرا با موفقیت انجام شد"}</span><small style="margin-inline-start:auto">${fa(res.time_ms)}ms</small>`;
         switchCtab(res.compile_error ? "stderr" : "output");
       } catch (err) {
-        statusDot.className = "dot err";
-        statusTxt.textContent = "خطا";
-        consoleBody.className = "console-body stderr";
-        consoleBody.textContent = err.message;
-      } finally {
-        setBusy(false);
-      }
+        statusDot.className = "dot err"; statusTxt.textContent = "خطا"; consoleBody.className = "console-body stderr"; consoleBody.textContent = err.message;
+      } finally { setBusy(false); }
     }
 
     async function doSubmit() {
@@ -1426,99 +2062,56 @@
         lastResult = { type: "submit", ...res };
         store.recordSubmission({ problem_id: prob.id, title: prob.title, language: lang, verdict: res.verdict, passed: res.passed, total: res.total, time_ms: res.time_ms });
         if (res.verdict === "accepted") {
-          statusDot.className = "dot ok";
-          statusTxt.textContent = "پذیرفته شد";
+          statusDot.className = "dot ok"; statusTxt.textContent = "پذیرفته شد";
           const first = store.markEduSolved(prob.id, prob.title);
-          if (!solved) {
-            solved = true;
-            $("#solved-badge", view).innerHTML = `<span class="badge badge-success">${ico("check")} حل شده</span>`;
-            if (ptab === "desc") renderDesc();
-          }
-          verdictBar.hidden = false;
-          verdictBar.className = "verdict-bar accepted";
-          verdictBar.innerHTML = `${ico("checkCircle")} <span>${esc(res.message)}</span>
-            ${prob.next ? `<a class="btn btn-sm btn-success" style="margin-inline-start:auto" href="/#/problem/${encodeURIComponent(prob.next.id)}">تمرین بعدی ${ico("chevronLeft")}</a>` : `<small style="margin-inline-start:auto">${fa(res.passed)} از ${fa(res.total)} تست</small>`}`;
+          if (!solved) { solved = true; $("#solved-badge", view).innerHTML = `<span class="badge badge-success">${ico("check")} حل شده</span>`; if (ptab === "desc") renderDesc(); }
+          verdictBar.hidden = false; verdictBar.className = "verdict-bar accepted";
+          verdictBar.innerHTML = `${ico("checkCircle")} <span>${esc(res.message)}</span>${prob.next ? `<a class="btn btn-sm btn-success" style="margin-inline-start:auto" href="/#/problem/${encodeURIComponent(prob.next.id)}">تمرین بعدی ${ico("chevronLeft")}</a>` : ""}`;
           toast("آفرین! پاسخ درست بود", first ? `+${fa(prob.points)} امتیاز` : "قبلاً حل شده بود", "success", 4500);
           switchCtab("tests");
         } else {
-          statusDot.className = "dot err";
-          statusTxt.textContent = VERDICT_META[res.verdict]?.label || "نادرست";
-          verdictBar.hidden = false;
-          verdictBar.className = "verdict-bar failed";
+          statusDot.className = "dot err"; statusTxt.textContent = VERDICT_META[res.verdict]?.label || "نادرست";
+          verdictBar.hidden = false; verdictBar.className = "verdict-bar failed";
           verdictBar.innerHTML = `${ico("warning")} <span>${esc(res.message)}</span><small style="margin-inline-start:auto">${fa(res.passed)} از ${fa(res.total)} تست</small>`;
           switchCtab(res.verdict === "compile_error" ? "stderr" : "tests");
         }
         saveDraft(true);
       } catch (err) {
-        statusDot.className = "dot err";
-        statusTxt.textContent = "خطا";
-        consoleBody.className = "console-body stderr";
-        consoleBody.textContent = err.message;
-      } finally {
-        setBusy(false);
-      }
+        statusDot.className = "dot err"; statusTxt.textContent = "خطا"; consoleBody.className = "console-body stderr"; consoleBody.textContent = err.message;
+      } finally { setBusy(false); }
     }
 
-    // Splitter drag
     const grid = $("#ws-grid", view);
     const splitter = $("#splitter", view);
     let dragging = false;
-    const onDown = (ev) => {
-      if (window.innerWidth <= 1080) return;
-      dragging = true;
-      splitter.classList.add("dragging");
-      document.body.classList.add("resizing");
-      splitter.setPointerCapture?.(ev.pointerId);
-      ev.preventDefault();
-    };
-    const onMove = (ev) => {
-      if (!dragging) return;
-      const rect = grid.getBoundingClientRect();
-      const ratio = Math.min(0.6, Math.max(0.26, (rect.right - ev.clientX) / rect.width));
-      grid.style.setProperty("--split", `${Math.round(ratio * 100)}%`);
-      store.splitRatio = ratio;
-    };
-    const onUp = () => {
-      if (!dragging) return;
-      dragging = false;
-      splitter.classList.remove("dragging");
-      document.body.classList.remove("resizing");
-    };
+    const onDown = (ev) => { if (window.innerWidth <= 1080) return; dragging = true; splitter.classList.add("dragging"); document.body.classList.add("resizing"); splitter.setPointerCapture?.(ev.pointerId); ev.preventDefault(); };
+    const onMove = (ev) => { if (!dragging) return; const rect = grid.getBoundingClientRect(); const ratio = Math.min(0.6, Math.max(0.26, (rect.right - ev.clientX) / rect.width)); grid.style.setProperty("--split", `${Math.round(ratio * 100)}%`); store.splitRatio = ratio; };
+    const onUp = () => { if (!dragging) return; dragging = false; splitter.classList.remove("dragging"); document.body.classList.remove("resizing"); };
     splitter.addEventListener("pointerdown", onDown);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
 
-    // Events
     $$("[data-ptab]", view).forEach((b) => b.addEventListener("click", () => switchPtab(b.dataset.ptab)));
     $$("[data-ctab]", view).forEach((b) => b.addEventListener("click", () => switchCtab(b.dataset.ctab)));
-    $$("[data-lang]", view).forEach((b) => {
-      b.addEventListener("click", () => {
-        if (b.disabled || b.dataset.lang === lang) return;
-        drafts.set(lang, editor.getValue());
-        store.setDraft(prob.id, lang, editor.getValue());
-        lang = b.dataset.lang;
-        store.language = lang;
-        editor.setLanguage(lang, "");
-        editor.setValue(drafts.get(lang) ?? starterFor(lang));
-        $$("[data-lang]", view).forEach((x) => x.classList.toggle("active", x.dataset.lang === lang));
-        editor.focus();
-      });
-    });
+    $$("[data-lang]", view).forEach((b) => b.addEventListener("click", () => {
+      if (b.disabled || b.dataset.lang === lang) return;
+      drafts.set(lang, editor.getValue()); store.setDraft(prob.id, lang, editor.getValue());
+      lang = b.dataset.lang; store.language = lang;
+      editor.setLanguage(lang, ""); editor.setValue(drafts.get(lang) ?? starterFor(lang));
+      $$("[data-lang]", view).forEach((x) => x.classList.toggle("active", x.dataset.lang === lang));
+      editor.focus();
+    }));
 
     runBtn.addEventListener("click", doRun);
     submitBtn.addEventListener("click", doSubmit);
-    const toggleStdin = () => {
-      const open = stdinBox.classList.toggle("open");
-      $("#stdin-head", view).setAttribute("aria-expanded", String(open));
-    };
+    const toggleStdin = () => { const open = stdinBox.classList.toggle("open"); $("#stdin-head", view).setAttribute("aria-expanded", String(open)); };
     $("#stdin-head", view).addEventListener("click", toggleStdin);
     $("#stdin-head", view).addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleStdin(); } });
     $("#bookmark-btn", view).addEventListener("click", (ev) => {
       bookmarked = store.toggleBookmark(prob.id, prob.title);
       const b = ev.currentTarget;
-      b.classList.toggle("btn-primary", bookmarked);
-      b.classList.toggle("btn-outline", !bookmarked);
+      b.classList.toggle("btn-primary", bookmarked); b.classList.toggle("btn-outline", !bookmarked);
       b.querySelector("span").textContent = bookmarked ? "ذخیره شده" : "ذخیره";
       toast(bookmarked ? "ذخیره شد" : "از ذخیره‌ها حذف شد", "", "success", 2000);
     });
@@ -1533,8 +2126,7 @@
     });
     $("#reset-code", view).addEventListener("click", async () => {
       if (await confirmDialog({ title: "بازگشت به کد اولیه؟", message: "کد فعلی با قالب اولیه جایگزین می‌شود.", confirmText: "بازنشانی" })) {
-        const st = starterFor(lang);
-        editor.setValue(st); drafts.set(lang, st); store.setDraft(prob.id, lang, st);
+        const st = starterFor(lang); editor.setValue(st); drafts.set(lang, st); store.setDraft(prob.id, lang, st);
       }
     });
 
@@ -1551,10 +2143,10 @@
   }
 
   // =========================================================================
-  // Page 5: Educational Flowchart Workshop (#/flowchart/:id) — Rule-based Evaluation
+  // Page 6: Built-in Flowchart Workshop (#/flowchart/:id) + Admin Edit/Delete
   // =========================================================================
   function renderEduFlowchart(id) {
-    const ex = EDU_FLOWS.find((f) => f.id === id);
+    const ex = getEduFlowById(id);
     if (!ex) {
       view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:50px">${ico("flow")}<h3>تمرین فلوچارت پیدا نشد</h3><div class="row" style="justify-content:center;margin-top:14px"><a class="btn btn-primary" href="/#/chapter/flowchart">بازگشت به فصل فلوچارت</a></div></div></div>`;
       return () => {};
@@ -1589,6 +2181,9 @@
             </div>
           </div>
           <div class="ws-tools">
+            ${isAdmin() ? `
+              <button class="btn btn-sm btn-outline" id="fl-adm-edit" type="button">${ico("edit")} ویرایش</button>
+              <button class="btn btn-sm btn-ghost flow-danger" id="fl-adm-del" type="button">${ico("trash")} حذف</button>` : ""}
             <span class="flow-save-state ok" id="flow-save-state">${ico("save")}<span>ذخیره در مرورگر</span></span>
             <button class="btn btn-sm btn-outline" id="flow-history" type="button">${ico("history")} تاریخچه</button>
             <button class="btn btn-sm btn-outline" id="flow-save" type="button">${ico("save")} ذخیره</button>
@@ -1656,6 +2251,9 @@
         </div>
       </div>`;
 
+    $("#fl-adm-edit", view)?.addEventListener("click", () => openEduEditorModal({ id: ex.id, kind: "edu_flow", title: ex.title, difficulty: ex.difficulty, points: ex.points }, () => renderEduFlowchart(id)));
+    $("#fl-adm-del", view)?.addEventListener("click", () => deleteAnyExercise({ id: ex.id, kind: "edu_flow", title: ex.title }, () => navigate("#/chapter/flowchart")));
+
     const propsEl = $("#flow-props", view);
     const saveEl = $("#flow-save-state", view);
     const statsEl = $("#flow-stats", view);
@@ -1676,8 +2274,7 @@
       strictServer: false,
       onZoom: (z) => { zoomLbl.textContent = `${fa(Math.round(z * 100))}٪`; },
       onChange: (g, meta) => {
-        undoBtn.disabled = !meta.canUndo;
-        redoBtn.disabled = !meta.canRedo;
+        undoBtn.disabled = !meta.canUndo; redoBtn.disabled = !meta.canRedo;
         countsEl.innerHTML = `${ico("layers")} ${fa(meta.nodes)} بلوک · ${ico("connect")} ${fa(meta.edges)} اتصال`;
         statsEl.innerHTML = `<div class="flow-stat-line"><span>بلوک‌ها</span><b>${fa(meta.nodes)}</b></div><div class="flow-stat-line"><span>اتصال‌ها</span><b>${fa(meta.edges)}</b></div>`;
         saveEl.innerHTML = `${ico("save")}<span>در حال ذخیره…</span>`;
@@ -1688,7 +2285,7 @@
 
     function renderProps(sel) {
       if (!sel) {
-        propsEl.innerHTML = `<div class="flow-props-empty">${ico("flow")}<h3>یک بلوک را انتخاب کنید</h3><p>با کلیک روی هر بلوک، متن و نوع آن را ویرایش کنید. روی هر فلش کلیک کنید تا برچسب «بله» یا «خیر» بگذارید.</p></div>`;
+        propsEl.innerHTML = `<div class="flow-props-empty">${ico("flow")}<h3>یک بلوک را انتخاب کنید</h3><p>با کلیک روی هر بلوک، متن و نوع آن را ویرایش کنید.</p></div>`;
         return;
       }
       if (sel.kind === "node") {
@@ -1699,7 +2296,6 @@
           <select id="fp-type" class="input">${Object.entries(NODE_SPECS).map(([k, v]) => `<option value="${k}" ${n.type === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>
           <label class="form-label" for="fp-text">متن بلوک</label>
           <textarea id="fp-text" class="input flow-textarea" maxlength="220" rows="4" placeholder="توضیح کوتاه این مرحله…">${esc(n.text)}</textarea>
-          ${n.type === "decision" ? `<div class="flow-prop-note">${ico("scale")}<p>هر شرط باید دو خروجی با برچسب‌های متفاوت (مثلاً «بله» و «خیر») داشته باشد.</p></div>` : ""}
           <div class="flow-prop-actions">
             <button class="btn btn-sm btn-primary" type="button" data-prop="connect">${ico("connect")} اتصال</button>
             <button class="btn btn-sm btn-outline" type="button" data-prop="duplicate">${ico("copy")} کپی</button>
@@ -1767,31 +2363,17 @@
       const rec = store.recordFlowAttempt(ex.id, ex.title, g, res);
       attempts.unshift(rec.attempt);
       $("#flow-att-cnt", view).textContent = fa(attempts.length);
-      if (res.passed) {
-        const chip = $("#flow-solved-chip", view);
-        chip.classList.add("solved");
-        chip.innerHTML = `${ico("checkCircle")} حل‌شده`;
-      }
+      if (res.passed) { const chip = $("#flow-solved-chip", view); chip.classList.add("solved"); chip.innerHTML = `${ico("checkCircle")} حل‌شده`; }
       const m = openModal(`
         <div class="flow-result-head ${res.passed ? "pass" : "fail"}">
           <span class="flow-result-ico">${ico(res.passed ? "checkCircle" : "warning")}</span>
-          <div>
-            <h2>${res.passed ? "تمرین با موفقیت ارزیابی شد" : "هنوز به معیارهای قبولی نرسیده‌اید"}</h2>
-            <p>${res.passed ? "فلوچارت شما منطق اصلی مسئله را پوشش می‌دهد." : "بر اساس موارد مشخص‌شده اصلاح کنید و دوباره ارزیابی کنید."}</p>
-          </div>
+          <div><h2>${res.passed ? "تمرین با موفقیت ارزیابی شد" : "هنوز به معیارهای قبولی نرسیده‌اید"}</h2><p>${res.passed ? "فلوچارت شما منطق اصلی مسئله را پوشش می‌دهد." : "موارد زیر را اصلاح کنید."}</p></div>
           <div class="flow-result-score"><b>${fa(res.score)}</b><span>از ${fa(res.max_score)}</span><small>${fa(res.percent)}٪</small></div>
         </div>
         <div class="flow-criteria-results">
-          ${res.criteria.map((c) => `
-            <div class="flow-criterion-result ${c.passed ? "pass" : "fail"}">
-              <span class="fcr-ico">${ico(c.passed ? "check" : "x")}</span>
-              <div class="fcr-main"><b>${esc(c.label)}</b><small>${esc(c.message || (c.passed ? "این معیار برآورده شد." : "این معیار برآورده نشد."))}</small></div>
-              <span class="fcr-weight">${fa(c.passed ? c.weight : 0)} / ${fa(c.weight)}</span>
-            </div>`).join("")}
+          ${res.criteria.map((c) => `<div class="flow-criterion-result ${c.passed ? "pass" : "fail"}"><span class="fcr-ico">${ico(c.passed ? "check" : "x")}</span><div class="fcr-main"><b>${esc(c.label)}</b><small>${esc(c.message || (c.passed ? "برآورده شد." : "برآورده نشد."))}</small></div><span class="fcr-weight">${fa(c.passed ? c.weight : 0)} / ${fa(c.weight)}</span></div>`).join("")}
         </div>
-        <div class="row" style="justify-content:flex-end;margin-top:16px">
-          <button class="btn btn-primary" type="button" data-close>بازگشت به ویرایشگر</button>
-        </div>`, { wide: true });
+        <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-primary" type="button" data-close>بازگشت</button></div>`, { wide: true });
       $("[data-close]", m.el).addEventListener("click", m.close);
     });
 
@@ -1799,10 +2381,7 @@
       const m = openModal(`
         <h2>${ico("history")} تاریخچه تلاش‌ها</h2>
         <p class="modal-sub">${attempts.length ? `${fa(attempts.length)} تلاش ثبت‌شده` : "هنوز تلاشی ثبت نشده است."}</p>
-        ${attempts.length ? `<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>#</th><th>امتیاز</th><th>درصد</th><th>نتیجه</th><th>زمان</th></tr></thead>
-          <tbody>${attempts.map((a, i) => `<tr><td class="tnum">${fa(attempts.length - i)}</td><td class="tnum">${fa(a.score)} / ${fa(a.max_score)}</td><td class="tnum">${fa(a.percent)}٪</td><td>${a.passed ? `<span class="badge badge-success">${ico("check")} قبول</span>` : `<span class="badge badge-danger">${ico("x")} نیازمند اصلاح</span>`}</td><td class="dim">${relativeTime(a.created_at)}</td></tr>`).join("")}</tbody>
-        </table></div>` : ""}
+        ${attempts.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>#</th><th>امتیاز</th><th>درصد</th><th>نتیجه</th><th>زمان</th></tr></thead><tbody>${attempts.map((a, i) => `<tr><td class="tnum">${fa(attempts.length - i)}</td><td class="tnum">${fa(a.score)} / ${fa(a.max_score)}</td><td class="tnum">${fa(a.percent)}٪</td><td>${a.passed ? '<span class="badge badge-success">قبول</span>' : '<span class="badge badge-danger">اصلاح</span>'}</td><td class="dim">${relativeTime(a.created_at)}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn btn-outline" type="button" data-close>بستن</button></div>`, { wide: true });
       $("[data-close]", m.el).addEventListener("click", m.close);
     });
@@ -1811,88 +2390,92 @@
       const m = openModal(`
         <h2>${ico("lightbulb")} راهنمای سریع ویرایشگر</h2>
         <div class="flow-help-grid">
-          <div><b>۱. بلوک اضافه کنید</b><p>از نوار ابزار شکل‌ها، شروع، پایان، پردازش، ورودی/خروجی یا شرط را اضافه کنید.</p></div>
+          <div><b>۱. بلوک اضافه کنید</b><p>شروع، پایان، پردازش، ورودی/خروجی یا شرط را اضافه کنید.</p></div>
           <div><b>۲. متن بنویسید</b><p>روی بلوک کلیک کنید و در پنل کنار متن آن را بنویسید.</p></div>
-          <div><b>۳. وصل کنید</b><p>از نقطه‌ی کناری بلوک مبدأ بکشید و روی بلوک مقصد رها کنید.</p></div>
-          <div><b>۴. شاخه‌های شرط</b><p>روی فلش خروجی شرط کلیک کنید و «بله» یا «خیر» را انتخاب کنید.</p></div>
+          <div><b>۳. وصل کنید</b><p>از نقطه‌ی کناری بلوک مبدأ بکشید و روی مقصد رها کنید.</p></div>
+          <div><b>۴. شاخه‌های شرط</b><p>روی فلش خروجی شرط کلیک کنید و «بله» یا «خیر» بگذارید.</p></div>
         </div>
         <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-primary" type="button" data-close>فهمیدم</button></div>`);
       $("[data-close]", m.el).addEventListener("click", m.close);
     });
 
-    return () => {
-      saveDraftDebounced.cancel();
-      saveDraftNow(false);
-      canvas.destroy();
-    };
+    return () => { saveDraftDebounced.cancel(); saveDraftNow(false); canvas.destroy(); };
   }
 
   // =========================================================================
-  // Page 6: Unified Exercise Bank (#/problems) — Server + Educational + Bookmarks
+  // Page 7: Unified Exercise Bank (#/problems) — Single Merged List, Distinguished ONLY by Level
   // =========================================================================
+  function getAllUnifiedExercises() {
+    const all = [];
+    const seen = new Set();
+    EDU_CHAPTERS.forEach((ch) => {
+      getChapterExercises(ch.id).forEach((item) => {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          all.push({ ...item, chapterTitle: ch.title });
+        }
+      });
+    });
+    // Include any server items in custom categories not mapped to the 11 chapters
+    appState.items.forEach((it) => {
+      if (seen.has(it.id)) return;
+      seen.add(it.id);
+      const chId = serverItemChapterId(it);
+      all.push({
+        id: it.id,
+        kind: "server",
+        mode: it.mode,
+        chapter: chId,
+        chapterTitle: getServerCatName(it.category) || "سایر",
+        title: it.title,
+        difficulty: it.level || "easy",
+        points: it.level === "hard" ? 30 : it.level === "medium" ? 20 : 15,
+        topics: [getServerCatName(it.category)].filter(Boolean),
+        solved: appState.solved.has(it.id),
+      });
+    });
+    return all.sort((a, b) => (DIFF_RANK[a.difficulty] ?? 9) - (DIFF_RANK[b.difficulty] ?? 9));
+  }
+
   function renderProblems(query) {
     setTitle("بانک تمرین‌ها");
     const filter = {
       q: query.get("q") || "",
-      source: query.get("source") || "all",
-      category: query.get("category") || query.get("chapter") || "",
+      chapter: query.get("chapter") || query.get("category") || "",
       difficulty: query.get("difficulty") || query.get("level") || "",
       status: query.get("status") || "all",
     };
-    const catMap = new Map(appState.cats.map((c) => [c.id, c.name]));
+    const combined = getAllUnifiedExercises();
+    const itemMap = new Map(combined.map((x) => [x.id, x]));
 
-    const combined = [
-      ...appState.items.map((it) => ({
-        id: it.id,
-        source: "server",
-        title: it.title,
-        group: it.category,
-        groupLabel: catMap.get(it.category) || "تمرین سرور",
-        difficulty: it.level,
-        mode: it.mode,
-        points: 25,
-        topics: [it.mode === "flow" ? "فلوچارت اجرایی" : "C++ سرور", catMap.get(it.category) || ""].filter(Boolean),
-        isSolved: () => appState.solved.has(it.id),
-      })),
-      ...EDU_PROBLEMS.map((p) => ({
-        id: p.id,
-        source: "edu",
-        title: p.title,
-        group: p.chapter,
-        groupLabel: EDU_CH_MAP.get(p.chapter)?.title || p.chapter,
-        difficulty: p.difficulty,
-        mode: "code",
-        languages: p.languages || ["py", "cpp"],
-        points: p.points || 10,
-        topics: p.topics || [],
-        isSolved: () => store.isEduSolved(p.id),
-      })),
-    ];
+    // Custom categories not in the 11 standard chapters
+    const extraCats = (adminUi.data?.cats || appState.cats || []).filter((c) => !EDU_CH_MAP.has(serverCatToChapterId(c.id, c.name)));
 
     view.innerHTML = `
       <div class="shell">
         <div class="page-head">
           <div class="crumbs"><a href="/#/">خانه</a>${ico("chevronLeft")}<span>بانک تمرین‌ها</span></div>
-          <span class="eyebrow">${ico("grid")} ${fa(combined.length)} تمرین (${fa(appState.items.length)} رسمی سرور + ${fa(EDU_PROBLEMS.length)} آموزشی)</span>
-          <h1>بانک جامع تمرین‌های Codino</h1>
-          <p>همه‌ی تمرین‌های رسمی سرور (داوری آنلاین و تولیدشده با هوش مصنوعی) و تمرین‌های آموزشی ۱۱ فصل در یک‌جا. بر اساس منبع، فصل، سطح یا ذخیره‌ها فیلتر کن.</p>
+          <span class="eyebrow">${ico("grid")} ${fa(combined.length)} تمرین</span>
+          <h1>بانک تمرین‌های Codino</h1>
+          <p>همه‌ی تمرین‌ها به‌صورت یکپارچه بر اساس فصل و سطح دشواری دسته‌بندی شده‌اند.</p>
         </div>
 
         <div class="section-tight">
+          ${isAdmin() ? `
+            <div class="adm-chapter-bar">
+              <span>${ico("settings")} دسترسی مدیریت: می‌توانید هر سؤال را مشاهده، ویرایش، حذف یا سؤال جدید اضافه کنید.</span>
+              <button class="btn btn-sm btn-primary" type="button" id="pb-adm-add">${ico("plus")} افزودن سؤال جدید</button>
+            </div>` : ""}
+
           <div class="filter-bar">
             <div class="search-box">
               ${ico("search")}
               <input id="p-search" type="search" placeholder="جست‌وجو در عنوان، موضوع یا شناسه…" value="${esc(filter.q)}" autocomplete="off">
             </div>
-            <select class="select" id="p-source" aria-label="منبع">
-              <option value="all" ${filter.source === "all" ? "selected" : ""}>همه‌ی تمرین‌ها</option>
-              <option value="server" ${filter.source === "server" ? "selected" : ""}>فقط رسمی سرور (${fa(appState.items.length)})</option>
-              <option value="edu" ${filter.source === "edu" ? "selected" : ""}>فقط آموزشی فصل‌ها (${fa(EDU_PROBLEMS.length)})</option>
-            </select>
-            <select class="select" id="p-cat" aria-label="فصل یا دسته">
-              <option value="">همه‌ی فصل‌ها و دسته‌ها</option>
-              ${appState.cats.length ? `<optgroup label="دسته‌های رسمی سرور">${appState.cats.map((c) => `<option value="${esc(c.id)}" ${filter.category === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</optgroup>` : ""}
-              ${EDU_CHAPTERS.length ? `<optgroup label="فصل‌های آموزشی">${EDU_CHAPTERS.map((c) => `<option value="${esc(c.id)}" ${filter.category === c.id ? "selected" : ""}>${fa(c.order)}. ${esc(c.title)}</option>`).join("")}</optgroup>` : ""}
+            <select class="select" id="p-cat" aria-label="فصل">
+              <option value="">همه‌ی فصل‌ها</option>
+              ${EDU_CHAPTERS.map((c) => `<option value="${esc(c.id)}" ${filter.chapter === c.id ? "selected" : ""}>${fa(c.order)}. ${esc(c.title)}</option>`).join("")}
+              ${extraCats.map((c) => `<option value="${esc(c.id)}" ${filter.chapter === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
             </select>
             <select class="select" id="p-diff" aria-label="سطح دشواری">
               <option value="">همه‌ی سطوح</option>
@@ -1920,24 +2503,26 @@
         </div>
       </div>`;
 
+    $("#pb-adm-add", view)?.addEventListener("click", () => {
+      openQuestionEditor("new", filter.chapter ? chapterToServerCatId(filter.chapter) : null, () => renderProblems(query));
+    });
+
     const listEl = $("#p-list", view);
     const sumEl = $("#p-summary", view);
 
     function paint() {
       const q = filter.q.trim().toLowerCase();
       const rows = combined.filter((it) => {
-        if (filter.source !== "all" && it.source !== filter.source) return false;
-        if (filter.category && it.group !== filter.category) return false;
+        if (filter.chapter && it.chapter !== filter.chapter) return false;
         if (filter.difficulty && it.difficulty !== filter.difficulty) return false;
-        if (q && !`${it.title} ${it.groupLabel} ${it.topics.join(" ")} ${it.id}`.toLowerCase().includes(q)) return false;
-        const done = it.isSolved();
+        if (q && !`${it.title} ${it.chapterTitle} ${(it.topics || []).join(" ")} ${it.id}`.toLowerCase().includes(q)) return false;
         const bm = store.isBookmarked(it.id);
-        if (filter.status === "solved" && !done) return false;
-        if (filter.status === "unsolved" && done) return false;
+        if (filter.status === "solved" && !it.solved) return false;
+        if (filter.status === "unsolved" && it.solved) return false;
         if (filter.status === "bookmarked" && !bm) return false;
         return true;
       });
-      const doneCount = rows.filter((r) => r.isSolved()).length;
+      const doneCount = rows.filter((r) => r.solved).length;
       sumEl.innerHTML = `<b>${fa(rows.length)}</b> تمرین · <span class="badge badge-success">${fa(doneCount)} حل‌شده</span>`;
       if (!rows.length) {
         listEl.innerHTML = `<div class="empty">${ico("search")}<h3>تمرینی پیدا نشد</h3><p>عبارت جست‌وجو یا فیلترها را تغییر بده.</p></div>`;
@@ -1945,110 +2530,97 @@
       }
 
       listEl.innerHTML = `<div class="problem-list">${rows.map((it) => {
-        const done = it.isSolved();
         const bm = store.isBookmarked(it.id);
-        const isSrv = it.source === "server";
-        const href = isSrv ? `/studio/${encodeURIComponent(it.id)}` : `/#/problem/${encodeURIComponent(it.id)}`;
+        const href = it.kind === "server"
+          ? (isAdmin() ? `/#/inspect/${encodeURIComponent(it.id)}` : `/studio/${encodeURIComponent(it.id)}`)
+          : it.kind === "edu_flow"
+          ? `/#/flowchart/${encodeURIComponent(it.id)}`
+          : `/#/problem/${encodeURIComponent(it.id)}`;
         return `
-          <div class="problem-item" data-item-id="${esc(it.id)}" data-item-src="${it.source}">
-            <a class="pi-check ${done ? "solved" : ""}" href="${href}" ${isSrv ? `data-srv-link="${esc(it.id)}"` : ""}>${ico(done ? "check" : "circle")}</a>
-            <a class="pi-main" href="${href}" ${isSrv ? `data-srv-link="${esc(it.id)}"` : ""}>
+          <div class="problem-item">
+            <a class="pi-check ${it.solved ? "solved" : ""}" href="${href}" data-open-id="${esc(it.id)}">${ico(it.solved ? "check" : "circle")}</a>
+            <a class="pi-main" href="${href}" data-open-id="${esc(it.id)}">
               <b>${esc(it.title)}</b>
               <span class="pi-topics">
-                ${isSrv ? `<span class="sync-server-badge">${ico("sparkles")} رسمی سرور</span>` : ""}
-                ${it.topics.slice(0, 3).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}
+                ${(it.topics || []).slice(0, 3).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}
               </span>
             </a>
             <div class="pi-side">
-              ${isSrv ? `<span class="ch-label">${esc(it.groupLabel)}</span>` : `<a class="ch-label" href="/#/chapter/${encodeURIComponent(it.group)}">${esc(it.groupLabel)}</a>`}
+              ${EDU_CH_MAP.has(it.chapter) ? `<a class="ch-label" href="/#/chapter/${encodeURIComponent(it.chapter)}">${esc(it.chapterTitle)}</a>` : `<span class="ch-label">${esc(it.chapterTitle)}</span>`}
               ${diffBadge(it.difficulty)}
               <span class="tag tnum nowrap">${fa(it.points)} امتیاز</span>
               <button class="bm-btn ${bm ? "on" : ""}" type="button" data-bm="${esc(it.id)}" data-bm-title="${esc(it.title)}" title="${bm ? "حذف از ذخیره‌ها" : "ذخیره"}">${ico("bookmark")}</button>
+              ${isAdmin() ? `<span class="adm-inline-actions">
+                <button class="adm-mini-btn" type="button" data-adm-edit="${esc(it.id)}" title="ویرایش">${ico("edit")}</button>
+                <button class="adm-mini-btn danger" type="button" data-adm-del="${esc(it.id)}" title="حذف">${ico("trash")}</button>
+              </span>` : ""}
             </div>
           </div>`;
       }).join("")}</div>`;
 
-      listEl.querySelectorAll("[data-srv-link]").forEach((a) => {
-        a.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          openServerExercise(a.dataset.srvLink);
-        });
-      });
-      listEl.querySelectorAll("[data-bm]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          const on = store.toggleBookmark(btn.dataset.bm, btn.dataset.bmTitle);
-          btn.classList.toggle("on", on);
-          toast(on ? "ذخیره شد" : "از ذخیره‌ها حذف شد", "", "success", 1800);
-          if (filter.status === "bookmarked" && !on) paint();
-        });
-      });
+      listEl.querySelectorAll("[data-open-id]").forEach((a) => a.addEventListener("click", (ev) => {
+        const it = itemMap.get(a.dataset.openId);
+        if (!it) return;
+        ev.preventDefault();
+        openUnifiedExercise(it);
+      }));
+      listEl.querySelectorAll("[data-bm]").forEach((btn) => btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const on = store.toggleBookmark(btn.dataset.bm, btn.dataset.bmTitle);
+        btn.classList.toggle("on", on);
+        toast(on ? "ذخیره شد" : "از ذخیره‌ها حذف شد", "", "success", 1800);
+        if (filter.status === "bookmarked" && !on) paint();
+      }));
+      listEl.querySelectorAll("[data-adm-edit]").forEach((btn) => btn.addEventListener("click", () => {
+        const it = itemMap.get(btn.dataset.admEdit);
+        if (it) editAnyExercise(it, () => renderProblems(query));
+      }));
+      listEl.querySelectorAll("[data-adm-del]").forEach((btn) => btn.addEventListener("click", () => {
+        const it = itemMap.get(btn.dataset.admDel);
+        if (it) deleteAnyExercise(it, () => renderProblems(query));
+      }));
     }
 
     $("#p-search", view).addEventListener("input", debounce((e) => { filter.q = e.target.value; paint(); }, 150));
-    $("#p-source", view).addEventListener("change", (e) => { filter.source = e.target.value; paint(); });
-    $("#p-cat", view).addEventListener("change", (e) => { filter.category = e.target.value; paint(); });
+    $("#p-cat", view).addEventListener("change", (e) => { filter.chapter = e.target.value; paint(); });
     $("#p-diff", view).addEventListener("change", (e) => { filter.difficulty = e.target.value; paint(); });
     $$("[data-pstatus]", view).forEach((b) => b.addEventListener("click", () => {
       filter.status = b.dataset.pstatus;
       $$("[data-pstatus]", view).forEach((x) => x.classList.toggle("active", x === b));
       paint();
     }));
-    $("#p-refresh", view).addEventListener("click", async () => {
-      await refreshState();
-      renderProblems(query);
-      toast("به‌روزرسانی شد", "", "success", 1800);
-    });
+    $("#p-refresh", view).addEventListener("click", async () => { await refreshState(); renderProblems(query); toast("به‌روزرسانی شد", "", "success", 1800); });
     paint();
   }
 
   // =========================================================================
-  // Page 7: Rich Gamified Dashboard (#/dashboard) — Server + Edu + Levels + Streak + Activity
+  // Page 8: Unified Gamified Dashboard (#/dashboard)
   // =========================================================================
   function renderDashboard() {
     setTitle("داشبورد من");
     if (isAdmin()) {
-      view.innerHTML = `<div class="shell"><div class="card auth-required"><span class="feature-ico">${ico("settings")}</span><h2>حساب مدیر فعال است</h2><p>کاربر فعلی: <b dir="ltr">@${esc(appState.user.username)}</b>. برای مدیریت تمرین‌ها، هوش مصنوعی و کاربران به پنل مدیریت بروید.</p><div class="row"><a class="btn btn-primary" href="/admin">${ico("settings")} ورود به پنل مدیریت</a></div></div></div>`;
+      view.innerHTML = `<div class="shell"><div class="card auth-required"><span class="feature-ico">${ico("settings")}</span><h2>حساب مدیر فعال است</h2><p>کاربر فعلی: <b dir="ltr">@${esc(appState.user.username)}</b>. می‌توانید از پنل مدیریت همه‌ی سؤالات را مدیریت کنید یا مستقیم از فصل‌ها و بانک تمرین‌ها هر سؤال را بررسی، ویرایش و حذف کنید.</p><div class="row"><a class="btn btn-primary" href="/admin">${ico("settings")} پنل مدیریت</a><a class="btn btn-outline" href="/#/problems">${ico("grid")} بانک تمرین‌ها</a></div></div></div>`;
       return;
     }
 
     const local = store.getData();
-    const srvSolvedList = appState.items.filter((i) => appState.solved.has(i.id));
-    const eduSolvedIds = Object.keys(local.eduSolved || {}).filter((id) => EDU_PROB_MAP.has(id));
-    const flowSolvedList = EDU_FLOWS.filter((f) => local.flowProgress[f.id]?.solved_at);
-
-    const srvPts = srvSolvedList.length * 25;
-    const eduPts = eduSolvedIds.reduce((s, id) => s + (EDU_PROB_MAP.get(id)?.points || 10), 0);
-    const flowPts = flowSolvedList.reduce((s, f) => s + (local.flowProgress[f.id]?.best_score || 0), 0);
-    const totalPts = srvPts + eduPts + flowPts;
+    const allEx = getAllUnifiedExercises();
+    const solvedList = allEx.filter((x) => x.solved);
+    const totalPts = solvedList.reduce((s, x) => s + (x.points || 15), 0);
     const lv = computeLevel(totalPts);
-
-    const overallSolved = srvSolvedList.length + eduSolvedIds.length + flowSolvedList.length;
-    const overallTotal = appState.items.length + EDU_PROBLEMS.length + EDU_FLOWS.length;
-    const overallPct = overallTotal ? Math.round((overallSolved * 1000) / overallTotal) / 10 : 0;
+    const overallPct = allEx.length ? Math.round((solvedList.length * 1000) / allEx.length) / 10 : 0;
     const streak = store.computeStreak();
 
     const subs = local.submissions || [];
     const accSubs = subs.filter((s) => s.verdict === "accepted").length;
     const accRate = subs.length ? Math.round((accSubs / subs.length) * 100) : 0;
 
-    const bmItems = (local.bookmarks || []).map((id) => {
-      const srv = appState.items.find((i) => i.id === id);
-      if (srv) return { id, title: srv.title, difficulty: srv.level, href: `/studio/${encodeURIComponent(id)}`, server: true };
-      const edu = EDU_PROB_MAP.get(id);
-      if (edu) return { id, title: edu.title, difficulty: edu.difficulty, href: `/#/problem/${encodeURIComponent(id)}`, server: false };
-      return null;
-    }).filter(Boolean);
-
-    const recos = [
-      ...appState.items.filter((i) => !appState.solved.has(i.id)).slice(0, 2).map((i) => ({ id: i.id, title: i.title, sub: "تمرین رسمی سرور", href: `/studio/${encodeURIComponent(i.id)}`, server: true })),
-      ...EDU_CHAPTERS.map((ch) => {
-        const p = EDU_PROBLEMS.find((x) => x.chapter === ch.id && !local.eduSolved[x.id]);
-        return p ? { id: p.id, title: p.title, sub: `${ch.title} · ${fa(p.points)} امتیاز`, href: `/#/problem/${encodeURIComponent(p.id)}`, server: false } : null;
-      }).filter(Boolean).slice(0, 4),
-    ].slice(0, 4);
-
-    const flowPct = EDU_FLOWS.length ? Math.round((flowSolvedList.length * 1000) / EDU_FLOWS.length) / 10 : 0;
+    const allMap = new Map(allEx.map((x) => [x.id, x]));
+    const bmItems = (local.bookmarks || []).map((id) => allMap.get(id)).filter(Boolean);
+    const recos = allEx.filter((x) => !x.solved).slice(0, 4);
+    const flowEx = getChapterExercises("flowchart");
+    const flowSolved = flowEx.filter((x) => x.solved).length;
+    const flowPct = flowEx.length ? Math.round((flowSolved * 1000) / flowEx.length) / 10 : 0;
     const uname = appState.user?.username || "";
 
     view.innerHTML = `
@@ -2063,14 +2635,14 @@
           <span class="avatar" ${uname ? "" : 'style="background:linear-gradient(135deg,#64748b,#94a3b8)"'}>${esc(uname ? uname.slice(0, 1).toUpperCase() : "م")}</span>
           <div>
             <h1>سلام، ${esc(uname || "مهمان")}</h1>
-            <p>${uname ? `@${esc(uname)} · سطح فعلی: <b>${esc(lv.name)}</b> · ${fa(srvSolvedList.length)} تمرین رسمی سرور و ${fa(eduSolvedIds.length + flowSolvedList.length)} تمرین آموزشی حل‌شده` : "الان در حالت مهمان هستی؛ برای باز کردن تمرین‌های رسمی سرور و ماندگاری پیشرفت در دیتابیس، حساب دانشجو بساز."}</p>
+            <p>${uname ? `@${esc(uname)} · سطح فعلی: <b>${esc(lv.name)}</b> · ${fa(solvedList.length)} از ${fa(allEx.length)} تمرین حل‌شده` : "الان در حالت مهمان هستی؛ برای ماندگاری پیشرفت روی حساب، ثبت‌نام کن."}</p>
             ${!uname ? `<div class="row" style="margin-top:10px"><button class="btn btn-primary btn-sm" type="button" id="dash-reg">${ico("user")} ساخت حساب دانشجو</button><button class="btn btn-outline btn-sm" type="button" id="dash-login">ورود</button></div>` : ""}
           </div>
           ${levelWidget(lv)}
         </div>
 
         <div class="stat-cards">
-          <div class="card stat-card"><div class="s-top"><span class="s-ico">${ico("checkCircle")}</span><span class="s-label">کل حل‌شده‌ها</span></div><b>${fa(overallSolved)} <small>از ${fa(overallTotal)}</small></b></div>
+          <div class="card stat-card"><div class="s-top"><span class="s-ico">${ico("checkCircle")}</span><span class="s-label">حل‌شده</span></div><b>${fa(solvedList.length)} <small>از ${fa(allEx.length)}</small></b></div>
           <div class="card stat-card"><div class="s-top"><span class="s-ico">${ico("target")}</span><span class="s-label">درصد پیشرفت</span></div><b>${fa(overallPct)} <small>٪</small></b></div>
           <div class="card stat-card"><div class="s-top"><span class="s-ico">${ico("star")}</span><span class="s-label">امتیاز کل</span></div><b>${fa(totalPts)}</b></div>
           <div class="card stat-card"><div class="s-top"><span class="s-ico">${ico("flame")}</span><span class="s-label">روزهای پیوسته</span></div><b>${fa(streak)} <small>روز</small></b></div>
@@ -2078,25 +2650,10 @@
 
         <div class="dash-grid">
           <div>
-            ${appState.cats.length ? `
-              <div class="card dash-card">
-                <h3>${ico("sparkles")} پیشرفت تمرین‌های رسمی سرور <span class="spacer"></span><a href="/#/problems?source=server" style="font-size:.76rem;font-weight:600">مشاهده همه ${ico("chevronLeft")}</a></h3>
-                ${appState.cats.map((c) => {
-                  const list = appState.items.filter((i) => i.category === c.id);
-                  const done = list.filter((i) => appState.solved.has(i.id)).length;
-                  const cp = list.length ? Math.round((done * 1000) / list.length) / 10 : 0;
-                  return `<div class="chapter-progress-row">
-                    <span class="cpr-name"><a href="/#/problems?source=server&category=${encodeURIComponent(c.id)}">${esc(c.name)}</a></span>
-                    <div class="progress ${cp >= 100 ? "success" : ""}"><span style="width:${cp}%"></span></div>
-                    <small>${fa(done)}/${fa(list.length)}</small>
-                  </div>`;
-                }).join("")}
-              </div>` : ""}
-
             <div class="card dash-card">
-              <h3>${ico("chart")} پیشرفت ۱۱ فصل آموزشی <span class="spacer"></span><a href="/#/path" style="font-size:.76rem;font-weight:600">مسیر کامل ${ico("chevronLeft")}</a></h3>
+              <h3>${ico("chart")} پیشرفت فصل‌ها <span class="spacer"></span><a href="/#/path" style="font-size:.76rem;font-weight:600">مسیر کامل ${ico("chevronLeft")}</a></h3>
               ${EDU_CHAPTERS.map((ch) => {
-                const pr = eduChapterProgress(ch.id);
+                const pr = unifiedChapterProgress(ch.id);
                 return `<div class="chapter-progress-row">
                   <span class="cpr-name"><a href="/#/chapter/${encodeURIComponent(ch.id)}">${esc(ch.title)}</a></span>
                   <div class="progress ${pr.percent >= 100 && pr.total ? "success" : ""}"><span style="width:${pr.percent}%"></span></div>
@@ -2106,43 +2663,39 @@
             </div>
 
             <div class="card dash-card">
-              <h3>${ico("flow")} کارگاه فلوچارت آموزشی <span class="spacer"></span><a href="/#/chapter/flowchart" style="font-size:.76rem;font-weight:600">همه‌ی تمرین‌ها ${ico("chevronLeft")}</a></h3>
+              <h3>${ico("flow")} کارگاه فلوچارت <span class="spacer"></span><a href="/#/chapter/flowchart" style="font-size:.76rem;font-weight:600">همه‌ی تمرین‌ها ${ico("chevronLeft")}</a></h3>
               <div class="flow-dash-head">
                 <div class="progress ${flowPct >= 100 ? "success" : ""}"><span style="width:${flowPct}%"></span></div>
-                <small>${fa(flowSolvedList.length)} از ${fa(EDU_FLOWS.length)} · ${fa(flowPct)}٪</small>
+                <small>${fa(flowSolved)} از ${fa(flowEx.length)} · ${fa(flowPct)}٪</small>
               </div>
               <div class="flow-mini-list">
-                ${EDU_FLOWS.slice(0, 5).map((fl) => {
-                  const fp = local.flowProgress[fl.id] || {};
-                  const ok = Boolean(fp.solved_at);
-                  return `<a class="flow-mini ${ok ? "solved" : ""}" href="/#/flowchart/${encodeURIComponent(fl.id)}">
-                    <span class="fm-state">${ico(ok ? "checkCircle" : "circle")}</span>
-                    <span class="fm-main"><b>${esc(fl.title)}</b><small>${fa(fl.points)} امتیاز${fp.attempts ? ` · ${fa(fp.attempts)} تلاش` : ""}</small></span>
-                    <span class="fm-score">${ok ? `${fa(fp.best_score)} / ${fa(fp.max_score)}` : diffBadge(fl.difficulty)}</span>
-                  </a>`;
-                }).join("")}
+                ${flowEx.slice(0, 5).map((fl) => `
+                  <a class="flow-mini ${fl.solved ? "solved" : ""}" href="#" data-dash-open="${esc(fl.id)}">
+                    <span class="fm-state">${ico(fl.solved ? "checkCircle" : "circle")}</span>
+                    <span class="fm-main"><b>${esc(fl.title)}</b><small>${fa(fl.points)} امتیاز</small></span>
+                    <span class="fm-score">${diffBadge(fl.difficulty)}</span>
+                  </a>`).join("")}
               </div>
             </div>
 
             <div class="card dash-card">
               <h3>${ico("sparkles")} پیشنهاد بعدی</h3>
-              ${recos.length ? `<div class="reco-grid">${recos.map((r) => `<a class="reco-card" href="${r.href}" ${r.server ? `data-srv-go="${esc(r.id)}"` : ""}><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></a>`).join("")}</div>` : '<p class="dim" style="margin:0">همه‌ی تمرین‌ها حل شده‌اند!</p>'}
+              ${recos.length ? `<div class="reco-grid">${recos.map((r) => `<a class="reco-card" href="#" data-dash-open="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.chapterTitle)} · ${fa(r.points)} امتیاز</small></a>`).join("")}</div>` : '<p class="dim" style="margin:0">همه‌ی تمرین‌ها حل شده‌اند!</p>'}
             </div>
           </div>
 
           <div>
             <div class="card dash-card">
               <h3>${ico("award")} کارنامه</h3>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">تمرین‌های رسمی سرور</span><b class="tnum">${fa(srvSolvedList.length)} / ${fa(appState.items.length)}</b></div>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">ارسال‌های آموزشی</span><b class="tnum">${fa(subs.length)}</b></div>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">نرخ موفقیت آموزشی</span><b class="tnum" style="color:var(--success)">${fa(accRate)}٪</b></div>
+              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">تمرین‌های حل‌شده</span><b class="tnum">${fa(solvedList.length)} / ${fa(allEx.length)}</b></div>
+              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">نرخ موفقیت ارسال‌ها</span><b class="tnum" style="color:var(--success)">${fa(accRate)}٪</b></div>
               <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">تمرین‌های ذخیره‌شده</span><b class="tnum">${fa(bmItems.length)}</b></div>
-              <div class="progress" style="margin-top:10px"><span style="width:${accRate}%"></span></div>
+              <div class="progress" style="margin-top:10px"><span style="width:${overallPct}%"></span></div>
             </div>
 
             <div class="card dash-card">
               <h3>${ico("bookmark")} ذخیره‌شده‌ها</h3>
-              ${bmItems.length ? bmItems.slice(0, 10).map((b) => `<div class="bookmark-mini">${ico("bookmark")}<a href="${b.href}" ${b.server ? `data-srv-go="${esc(b.id)}"` : ""}>${esc(b.title)}</a>${diffBadge(b.difficulty)}</div>`).join("") : '<p class="dim" style="font-size:.82rem;margin:0">هنوز تمرینی ذخیره نکرده‌ای.</p>'}
+              ${bmItems.length ? bmItems.slice(0, 10).map((b) => `<div class="bookmark-mini">${ico("bookmark")}<a href="#" data-dash-open="${esc(b.id)}">${esc(b.title)}</a>${diffBadge(b.difficulty)}</div>`).join("") : '<p class="dim" style="font-size:.82rem;margin:0">هنوز تمرینی ذخیره نکرده‌ای.</p>'}
             </div>
 
             <div class="card dash-card">
@@ -2160,18 +2713,21 @@
 
     $("#dash-login", view)?.addEventListener("click", () => openStudentAuthModal({ mode: "login" }));
     $("#dash-reg", view)?.addEventListener("click", () => openStudentAuthModal({ mode: "register" }));
-    view.querySelectorAll("[data-srv-go]").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); openServerExercise(a.dataset.srvGo); }));
+    view.querySelectorAll("[data-dash-open]").forEach((a) => a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const it = allMap.get(a.dataset.dashOpen);
+      if (it) openUnifiedExercise(it);
+    }));
   }
 
   // =========================================================================
-  // Page 8: Full About Page (#/about) — Pipeline + Chapters + Expandable FAQ + Tech Specs
+  // Page 9: About Page (#/about)
   // =========================================================================
   const FAQ_ITEMS = [
     { q: "آیا برای اجرای کد باید چیزی نصب کنم؟", a: "نه. کد C++ در مرورگر با JSCPP (و در صورت تنظیم مدیر، با کامپایلر آنلاین Judge0) اجرا می‌شود. برای اجرای Python نیز کافی است پوشه‌ی Codino/vendor/skulpt داخل Codino/js/skulpt قرار گیرد." },
-    { q: "تفاوت تمرین‌های «رسمی سرور» و «آموزشی فصل‌ها» چیست؟", a: "تمرین‌های آموزشی فصل‌ها همراه با درس‌نامه، راهنمای مرحله‌به‌مرحله و راه‌حل مرجع برای یادگیری آزاد در مرورگرند. تمرین‌های رسمی سرور توسط مدیر یا هوش مصنوعی ساخته شده، روی سرور داوری می‌شوند و نمره‌شان در دیتابیس SQLite ثبت می‌شود." },
-    { q: "داوری فلوچارت رسمی سرور چطور کار می‌کند؟", a: "در کارگاه رسمی (/studio/{id})، فلوچارت شما با دستوراتی مثل input x، x = x + 1، print x و شرط‌های بله/خیر به‌صورت واقعی روی موتور سمت سرور اجرا شده، مسیر اجرای آن گام‌به‌گام ردیابی و روی آزمون‌های پنهان داوری می‌شود." },
-    { q: "سؤال‌های جدید با هوش مصنوعی چطور تولید می‌شوند؟", a: "مدیر اصلی در پنل مدیریت (/admin) پروفایل مدل (OpenAI-compatible) را ثبت می‌کند، سپس موضوع، دسته، تعداد و حالت سناریومحور را انتخاب می‌کند. مدل سؤال‌ها را با ۵ تا ۱۲ آزمون می‌سازد و پس از تأیید و انتشار مدیر برای دانشجویان نمایش داده می‌شوند." },
-    { q: "چرا برای باز کردن کارگاه تمرین‌های سرور باید وارد حساب شوم؟", a: "چون داوری و ثبت حل‌شده‌های تمرین‌های رسمی در پایگاه‌داده‌ی سرور به حساب دانشجویی شما متصل است و با کوکی امن HttpOnly محافظت می‌شود." },
+    { q: "سؤال‌های جدید چطور به فصل‌ها اضافه می‌شوند؟", a: "مدیر در پنل مدیریت با کمک هوش مصنوعی یا به صورت دستی سؤال می‌سازد و پس از بررسی و انتشار، آن سؤال دقیقاً داخل فصل مربوطه و در کنار سایر تمرین‌ها بر اساس سطح دشواری نمایش داده می‌شود." },
+    { q: "داوری فلوچارت چطور کار می‌کند؟", a: "فلوچارت شما هم از نظر ساختار استاندارد و هم روی آزمون‌های ورودی/خروجی به‌صورت خودکار بررسی و داوری می‌شود." },
+    { q: "چطور پیشرفتم ذخیره می‌شود؟", a: "با ساخت حساب دانشجو، تمرین‌های حل‌شده در کارنامه‌ی شما ثبت می‌شوند و از بخش داشبورد می‌توانید روند یادگیری خود را دنبال کنید." },
   ];
 
   function renderAbout() {
@@ -2182,77 +2738,44 @@
           <div class="crumbs"><a href="/#/">خانه</a>${ico("chevronLeft")}<span>درباره ما</span></div>
           <span class="eyebrow">${ico("compass")} درباره‌ی ما</span>
           <h1>یک سایت جامع برنامه‌نویسی، متناسب با نیاز دانشجو</h1>
-          <p>Codino ترکیبی کامل از مسیر یادگیری ۱۱ فصلی (درس‌نامه‌ی فارسی، مثال‌های Python/C++، راهنمای مرحله‌به‌مرحله و کارگاه فلوچارت) به همراه بک‌اند زنده (FastAPI + SQLite + موتور اجرایی فلوچارت + تولید سؤال با AI + Judge0) است.</p>
+          <p>Codino ترکیبی یکپارچه از مسیر یادگیری ۱۱ فصلی (درس‌نامه‌ی فارسی، مثال‌های Python/C++، کارگاه فلوچارت و ویرایشگر پیشرفته) همراه با تولید سؤال هوشمند و داوری خودکار است.</p>
         </div>
 
         <div class="card dash-card about-flow-card">
           <div class="about-flow-head">
-            <div>
-              <h3>${ico("route")} روند کار Codino</h3>
-              <p>مدیر در پنل مدیریت با اتصال به سرویس AI تمرین‌های جدید همراه با آزمون می‌سازد، بررسی و منتشر می‌کند؛ دانشجو درس‌نامه‌ها را می‌خواند و تمرین‌های رسمی و آموزشی را با ویرایشگر پیشرفته و کارگاه فلوچارت حل می‌کند.</p>
-            </div>
-            <span class="about-flow-badge">${ico("sparkles")} FastAPI + SQLite + AI</span>
+            <div><h3>${ico("route")} روند کار Codino</h3><p>مدیر در پنل مدیریت سؤال‌های جدید می‌سازد و منتشر می‌کند تا مستقیم در کنار تمرین‌های همان فصل قرار گیرند؛ دانشجو درس‌نامه می‌خواند و در کارگاه فلوچارت و C++ تمرین حل می‌کند.</p></div>
+            <span class="about-flow-badge">${ico("sparkles")} یکپارچه با هوش مصنوعی</span>
           </div>
           <div class="steps about-flow-steps">
-            <div class="card step"><h3>تنظیم سرویس AI</h3><p>مدیر اصلی پروفایل مدل OpenAI-compatible و در صورت نیاز پراکسی را ذخیره و تست می‌کند.</p></div>
-            <div class="card step"><h3>تولید سؤال با آزمون</h3><p>درخواست به صف پس‌زمینه‌ی سرور ارسال و سؤال‌ها همراه با آزمون‌های عددی یا متنی تولید می‌شوند.</p></div>
-            <div class="card step"><h3>بازبینی و انتشار</h3><p>مدیر پیش‌نمایش صورت مسئله و آزمون‌ها را می‌بیند، ویرایش می‌کند و سپس منتشر می‌کند.</p></div>
-            <div class="card step"><h3>کارگاه فلوچارت و C++</h3><p>دانشجو در کارگاه گرافیکی فلوچارت یا ویرایشگر شبیه VS Code (با Autocomplete) مسئله را حل می‌کند.</p></div>
-            <div class="card step"><h3>داوری و کارنامه</h3><p>مفسر فلوچارت سرور، کامپایلر Judge0 و داور مرورگری نتیجه را دقیق و شفاف گزارش می‌کنند.</p></div>
+            <div class="card step"><h3>تنظیم سرویس AI</h3><p>مدیر پروفایل مدل هوش مصنوعی و در صورت نیاز پراکسی را در پنل مدیریت ثبت می‌کند.</p></div>
+            <div class="card step"><h3>تولید سؤال با آزمون</h3><p>سؤال‌ها همراه با آزمون‌های ورودی/خروجی ساخته شده و آماده بازبینی می‌شوند.</p></div>
+            <div class="card step"><h3>بررسی و انتشار</h3><p>مدیر می‌تواند هر سؤال را تست، ویرایش، منتشر یا حذف کند.</p></div>
+            <div class="card step"><h3>ادغام در فصل‌ها</h3><p>سؤال منتشرشده بدون جداسازی در کنار سایر تمرین‌های همان فصل بر اساس سطح نمایش داده می‌شود.</p></div>
+            <div class="card step"><h3>حل و داوری خودکار</h3><p>دانشجو در کارگاه فلوچارت یا ویرایشگر کد پاسخ می‌دهد و بازخورد دقیق می‌گیرد.</p></div>
           </div>
         </div>
 
         <div class="dash-grid" style="margin-top:22px">
           <div>
             <div class="card dash-card">
-              <h3>${ico("sparkles")} امکانات کلیدی Codino</h3>
-              <div class="prose" style="font-size:.9rem">
-                <ul>
-                  <li><b>۱۱ فصل کامل درس‌نامه:</b> از فلوچارت تا اشاره‌گرها و ساختارها با مثال‌های دو‌زبانه و فهرست مطالب.</li>
-                  <li><b>ویرایشگر شبیه VS Code:</b> رنگ‌آمیزی نحو، شماره‌خط، پیشنهاد کد (<code>Ctrl+Space</code>)، بستن خودکار پرانتزها، تودرتویی هوشمند و تغییر اندازه‌ی فونت.</li>
-                  <li><b>دو کارگاه فلوچارت:</b> تمرین‌های آموزشی معیارمحور + کارگاه اجرایی سمت سرور با ردیابی گام‌به‌گام.</li>
-                  <li><b>داشبورد یکپارچه:</b> امتیاز، سطح‌بندی، روزهای پیوسته، ذخیره‌شده‌ها و آمار زنده از سرور.</li>
-                </ul>
-              </div>
-            </div>
-
-            <div class="card dash-card">
               <h3>${ico("route")} فصل‌های آموزشی</h3>
               <div class="stack" style="gap:8px">
-                ${EDU_CHAPTERS.map((ch) => `
-                  <a class="bookmark-mini" href="/#/chapter/${encodeURIComponent(ch.id)}" style="padding:10px 12px">
-                    <span class="ch-ico" style="width:32px;height:32px;border-radius:9px">${chIco(ch)}</span>
-                    <span style="flex:1"><b style="display:block;font-size:.88rem">${fa(ch.order)}. ${esc(ch.title)}</b><small style="color:var(--text-3);font-size:.74rem">${esc(ch.subtitle || "")}</small></span>
-                  </a>`).join("")}
+                ${EDU_CHAPTERS.map((ch) => `<a class="bookmark-mini" href="/#/chapter/${encodeURIComponent(ch.id)}" style="padding:10px 12px">
+                  <span class="ch-ico" style="width:32px;height:32px;border-radius:9px">${chIco(ch)}</span>
+                  <span style="flex:1"><b style="display:block;font-size:.88rem">${fa(ch.order)}. ${esc(ch.title)}</b><small style="color:var(--text-3);font-size:.74rem">${esc(ch.subtitle || "")}</small></span>
+                </a>`).join("")}
               </div>
             </div>
           </div>
-
           <div>
             <div class="card dash-card">
               <h3>${ico("info")} پرسش‌های متداول</h3>
-              ${FAQ_ITEMS.map((item, i) => `
-                <details class="faq-item" ${i === 0 ? "open" : ""}>
-                  <summary>${esc(item.q)}</summary>
-                  <p>${esc(item.a)}</p>
-                </details>`).join("")}
+              ${FAQ_ITEMS.map((item, i) => `<details class="faq-item" ${i === 0 ? "open" : ""}><summary>${esc(item.q)}</summary><p>${esc(item.a)}</p></details>`).join("")}
             </div>
-
-            <div class="card dash-card">
-              <h3>${ico("cpu")} مشخصات فنی</h3>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">بک‌اند و دیتابیس</span><b>FastAPI · SQLite</b></div>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">داوری فلوچارت</span><b>مفسر سمت سرور + معیارمحور</b></div>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">داوری کد</span><b>Judge0 CE · JSCPP · Skulpt</b></div>
-              <div class="chapter-progress-row" style="grid-template-columns:1fr auto"><span class="cpr-name">تولید سؤال</span><b>OpenAI-compatible + بازبینی مدیر</b></div>
-            </div>
-
             <div class="cta-band" style="display:block">
               <h2 style="font-size:1.1rem">آماده‌ی شروع هستی؟</h2>
               <p style="margin-bottom:14px">از فصل اول شروع کن یا مستقیم سراغ بانک تمرین‌ها برو.</p>
-              <div class="row">
-                <a class="btn" href="/#/path">${ico("route")} مسیر یادگیری</a>
-                <a class="btn" href="/#/problems">${ico("grid")} بانک تمرین‌ها</a>
-              </div>
+              <div class="row"><a class="btn" href="/#/path">${ico("route")} مسیر یادگیری</a><a class="btn" href="/#/problems">${ico("grid")} بانک تمرین‌ها</a></div>
             </div>
           </div>
         </div>
@@ -2260,17 +2783,8 @@
   }
 
   // =========================================================================
-  // Page 9: Full Live 5-Tab Admin Panel (/admin or #/admin)
+  // Page 10: Unified 5-Tab Admin Panel (/admin) — Manages ALL Questions (Server + Built-in)
   // =========================================================================
-  const adminUi = {
-    tab: "ai",
-    data: null,
-    settings: null,
-    compiler: null,
-    selectedIds: new Set(),
-    qFilter: { q: "", cat: "", status: "all", origin: "all" },
-  };
-
   function parseScalarToken(tok) {
     const trimmed = tok.trim();
     if (!trimmed) return null;
@@ -2312,7 +2826,7 @@
           <div class="admin-gate-icon">${ico("lock")}</div>
           <span class="eyebrow">${ico("shield")} احراز هویت سرور</span>
           <h1>ورود به پنل مدیریت Codino</h1>
-          <p>برای مدیریت تمرین‌ها، تنظیم هوش مصنوعی، کامپایلر C++ و کاربران، با حساب مدیر وارد شوید.</p>
+          <p>برای مدیریت همه‌ی تمرین‌ها، تولید سؤال با هوش مصنوعی، کامپایلر C++ و کاربران، با حساب مدیر وارد شوید.</p>
           <form id="admin-login-form" novalidate>
             <label class="admin-field"><span>نام کاربری مدیر</span>
               <input class="input" name="login" dir="ltr" autocomplete="username" placeholder="narges-aliasghar" required autofocus>
@@ -2323,7 +2837,6 @@
             <p class="admin-gate-error" id="admin-login-err" hidden></p>
             <button class="btn btn-primary btn-block" type="submit" id="admin-login-btn">${ico("key")} ورود به پنل مدیریت</button>
           </form>
-          <div class="admin-gate-demo">${ico("info")} ورود مستقیم از طریق <code dir="ltr">POST /api/auth/admin</code> و کوکی نشست امن انجام می‌شود.</div>
           <a class="admin-gate-back" href="/#/">بازگشت به صفحه‌ی اصلی</a>
         </div>
       </div>`;
@@ -2336,23 +2849,16 @@
       errEl.hidden = true;
       const login = form.login.value.trim();
       const password = form.password.value;
-      if (!login || !password) {
-        errEl.textContent = "نام کاربری و رمز عبور را وارد کنید.";
-        errEl.hidden = false;
-        return;
-      }
-      btn.classList.add("is-loading");
-      btn.disabled = true;
+      if (!login || !password) { errEl.textContent = "نام کاربری و رمز عبور را وارد کنید."; errEl.hidden = false; return; }
+      btn.classList.add("is-loading"); btn.disabled = true;
       try {
         await api("/api/auth/admin", { method: "POST", body: { login, password, email: "" } });
         await refreshState();
         toast("ورود موفق", "به پنل مدیریت خوش آمدید.", "success", 2600);
         await renderAdmin();
       } catch (err) {
-        errEl.textContent = err.message;
-        errEl.hidden = false;
-        btn.classList.remove("is-loading");
-        btn.disabled = false;
+        errEl.textContent = err.message; errEl.hidden = false;
+        btn.classList.remove("is-loading"); btn.disabled = false;
       }
     });
   }
@@ -2369,27 +2875,70 @@
     } else {
       adminUi.compiler = null;
     }
-    const validIds = new Set((data.items || []).map((x) => x.id));
-    for (const id of [...adminUi.selectedIds]) {
-      if (!validIds.has(id)) adminUi.selectedIds.delete(id);
-    }
+  }
+
+  function getAllAdminManagedQuestions() {
+    const cats = adminUi.data?.cats || [];
+    const catMap = new Map(cats.map((c) => [c.id, c]));
+    const serverRows = (adminUi.data?.items || []).map((it) => {
+      const cat = catMap.get(it.category);
+      const chId = serverCatToChapterId(it.category, cat?.name || "");
+      return {
+        id: it.id,
+        kind: "server",
+        title: it.title,
+        chapter: chId,
+        chapterTitle: EDU_CH_MAP.get(chId)?.title || cat?.name || it.category,
+        category: it.category,
+        difficulty: it.level || "easy",
+        live: Boolean(it.live),
+        casesCount: Array.isArray(it.cases) ? it.cases.length : 0,
+        created: it.created || 0,
+        raw: it,
+      };
+    });
+
+    const eduFlowRows = getEduFlows({ includeHidden: true }).map((fl) => ({
+      id: fl.id,
+      kind: "edu_flow",
+      title: fl.title,
+      chapter: "flowchart",
+      chapterTitle: EDU_CH_MAP.get("flowchart")?.title || "فلوچارت",
+      category: chapterToServerCatId("flowchart"),
+      difficulty: fl.difficulty || "easy",
+      live: !fl._hidden,
+      casesCount: fl.spec?.criteria?.length || 0,
+      created: 0,
+      points: fl.points || 20,
+      raw: fl,
+    }));
+
+    const eduCodeRows = getEduProblems({ includeHidden: true }).map((pr) => ({
+      id: pr.id,
+      kind: "edu_code",
+      title: pr.title,
+      chapter: pr.chapter,
+      chapterTitle: EDU_CH_MAP.get(pr.chapter)?.title || pr.chapter,
+      category: chapterToServerCatId(pr.chapter),
+      difficulty: pr.difficulty || "easy",
+      live: !pr._hidden,
+      casesCount: snapshot.judgeTests?.[pr.id]?.length || 0,
+      created: 0,
+      points: pr.points || 10,
+      raw: pr,
+    }));
+
+    return [...serverRows, ...eduFlowRows, ...eduCodeRows];
   }
 
   async function renderAdmin() {
     setTitle("پنل مدیریت");
-    if (!isAdmin()) {
-      renderAdminLogin();
-      return;
-    }
+    if (!isAdmin()) { renderAdminLogin(); return; }
     view.innerHTML = `<div class="shell" style="padding-top:34px"><div class="skeleton" style="height:110px;border-radius:18px;margin-bottom:16px"></div><div class="skeleton" style="height:360px;border-radius:18px"></div></div>`;
     try {
       await loadAdminData();
     } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        await refreshState().catch(() => {});
-        renderAdminLogin();
-        return;
-      }
+      if (err.status === 401 || err.status === 403) { await refreshState().catch(() => {}); renderAdminLogin(); return; }
       view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:40px">${ico("warning")}<h3>پنل مدیریت بارگذاری نشد</h3><p>${esc(err.message)}</p><div class="row" style="justify-content:center;margin-top:14px"><button class="btn btn-primary" type="button" id="adm-retry">تلاش دوباره</button></div></div></div>`;
       $("#adm-retry", view)?.addEventListener("click", renderAdmin);
       return;
@@ -2402,8 +2951,9 @@
     const isOwner = Boolean(d.owner);
     if (!isOwner && adminUi.tab === "settings") adminUi.tab = "ai";
 
-    const totalQ = d.items.length;
-    const liveQ = d.items.filter((x) => x.live).length;
+    const allQ = getAllAdminManagedQuestions();
+    const totalQ = allQ.length;
+    const liveQ = allQ.filter((x) => x.live).length;
     const draftQ = totalQ - liveQ;
     const studentsN = d.users.length;
 
@@ -2415,7 +2965,7 @@
             <div>
               <span class="eyebrow">${ico("settings")} ${isOwner ? "مدیر اصلی" : "مدیر همکار"} · <span dir="ltr">@${esc(appState.user?.username || "")}</span></span>
               <h1>پنل مدیریت Codino</h1>
-              <p class="page-sub">تولید سؤال با هوش مصنوعی، پیش‌نمایش و مدیریت سؤالات و دسته‌بندی‌ها، تنظیم کامپایلر Judge0 و مدیریت کاربران.</p>
+              <p class="page-sub">تولید سؤال با هوش مصنوعی، بررسی و تست، افزودن یا حذف همه‌ی سؤالات فصل‌ها، مدیریت کاربران و تنظیمات.</p>
             </div>
             <div class="row">
               <button class="btn btn-sm btn-outline" id="adm-refresh" type="button">${ico("refresh")} تازه‌سازی</button>
@@ -2427,13 +2977,13 @@
         <div class="admin-stats">
           <div class="card admin-stat">${ico("layers")}<b>${fa(totalQ)}</b><span>کل سؤالات</span></div>
           <div class="card admin-stat">${ico("eye")}<b>${fa(liveQ)}</b><span>منتشرشده</span></div>
-          <div class="card admin-stat">${ico("edit")}<b>${fa(draftQ)}</b><span>پیش‌نویس</span></div>
+          <div class="card admin-stat">${ico("edit")}<b>${fa(draftQ)}</b><span>پیش‌نویس / مخفی</span></div>
           <div class="card admin-stat">${ico("users")}<b>${fa(studentsN)}</b><span>دانشجو</span></div>
         </div>
 
         <div class="admin-tabs" role="tablist">
           <button type="button" data-atab="ai" class="${adminUi.tab === "ai" ? "active" : ""}">${ico("sparkles")} تولید با هوش مصنوعی</button>
-          <button type="button" data-atab="questions" class="${adminUi.tab === "questions" ? "active" : ""}">${ico("layers")} سؤالات و پیش‌نویس‌ها (${fa(totalQ)})</button>
+          <button type="button" data-atab="questions" class="${adminUi.tab === "questions" ? "active" : ""}">${ico("layers")} همه‌ی سؤالات (${fa(totalQ)})</button>
           <button type="button" data-atab="categories" class="${adminUi.tab === "categories" ? "active" : ""}">${ico("book")} دسته‌بندی‌ها (${fa(d.cats.length)})</button>
           <button type="button" data-atab="users" class="${adminUi.tab === "users" ? "active" : ""}">${ico("users")} کاربران و رمز</button>
           ${isOwner ? `<button type="button" data-atab="settings" class="${adminUi.tab === "settings" ? "active" : ""}">${ico("cpu")} تنظیمات AI و کامپایلر</button>` : ""}
@@ -2442,9 +2992,7 @@
         <div id="adm-tab-body"></div>
       </div>`;
 
-    $$("[data-atab]", view).forEach((btn) => {
-      btn.addEventListener("click", () => { adminUi.tab = btn.dataset.atab; paintAdminShell(); });
-    });
+    $$("[data-atab]", view).forEach((btn) => btn.addEventListener("click", () => { adminUi.tab = btn.dataset.atab; paintAdminShell(); }));
     $("#adm-refresh", view).addEventListener("click", async () => { await renderAdmin(); toast("به‌روزرسانی شد", "", "success", 1800); });
     $("#adm-logout", view).addEventListener("click", async () => {
       try { await api("/api/logout", { method: "POST", body: {} }); } catch { /* ignore */ }
@@ -2454,7 +3002,7 @@
 
     const body = $("#adm-tab-body", view);
     if (adminUi.tab === "ai") paintAdminAiTab(body);
-    else if (adminUi.tab === "questions") paintAdminQuestionsTab(body);
+    else if (adminUi.tab === "questions") paintAdminQuestionsTab(body, allQ);
     else if (adminUi.tab === "categories") paintAdminCategoriesTab(body);
     else if (adminUi.tab === "users") paintAdminUsersTab(body);
     else if (adminUi.tab === "settings" && isOwner) paintAdminSettingsTab(body);
@@ -2469,9 +3017,9 @@
       <div class="ai-gen-layout">
         <form class="card ai-gen-form" id="adm-ai-form" novalidate>
           <div class="ai-gen-title">
-            <span class="eyebrow">${ico("sparkles")} موتور تولید سؤال سمت سرور</span>
-            <h2>سؤال ساختاریافته با آزمون خودکار بساز</h2>
-            <p>درخواست به سرویس <code dir="ltr">/api/admin/ai/generate</code> ارسال می‌شود. سؤال‌ها همراه با ۵ تا ۱۲ آزمون ورودی/خروجی ساخته شده و به‌صورت <b>پیش‌نویس</b> در دیتابیس ذخیره می‌شوند.</p>
+            <span class="eyebrow">${ico("sparkles")} موتور تولید سؤال هوشمند</span>
+            <h2>سؤال تازه بساز و مستقیم به فصل اضافه کن</h2>
+            <p>سؤال‌های ساخته‌شده پس از تأیید و انتشار بدون هیچ جداسازی، مستقیم در کنار سایر تمرین‌های همان فصل و بر اساس سطح دشواری قرار می‌گیرند.</p>
           </div>
 
           ${!profiles.length ? `
@@ -2490,7 +3038,7 @@
                 ${profiles.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}${pr.model ? ` (${esc(pr.model)})` : ""}</option>`).join("")}
               </select>
             </label>
-            <label class="admin-field"><span>دسته‌بندی مقصد</span>
+            <label class="admin-field"><span>فصل / دسته‌بندی مقصد</span>
               <select class="input" name="category">
                 ${cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} — ${c.mode === "flow" ? "فلوچارت" : "C++"}</option>`).join("")}
               </select>
@@ -2498,7 +3046,7 @@
           </div>
 
           <label class="admin-field"><span>شرح موضوع و جزئیات سؤال‌ها</span>
-            <textarea class="input" name="query" rows="5" minlength="3" maxlength="1600" required placeholder="مثلاً: ۳ سؤال متوسط درباره حلقه‌ها و محاسبه‌ی مجموع اعداد زوج تا n بساز که حالت‌های مرزی را پوشش دهد."></textarea>
+            <textarea class="input" name="query" rows="5" minlength="3" maxlength="1600" required placeholder="مثلاً: ۲ سؤال آسان از مبحث فلوچارت بساز"></textarea>
           </label>
 
           <div class="admin-form-grid">
@@ -2508,13 +3056,15 @@
             <div style="display:flex;align-items:flex-end">
               <label class="sync-scenario-label" style="width:100%;margin:0 0 8px">
                 <input type="checkbox" name="scenario">
-                <div>
-                  <b>حالت سناریومحور (داستانی)</b>
-                  <small>برای هر تمرین یک داستان کوتاه واقعی و کاربردی اضافه می‌کند.</small>
-                </div>
+                <div><b>حالت سناریومحور (داستانی)</b><small>برای هر تمرین یک داستان کوتاه واقعی اضافه می‌کند.</small></div>
               </label>
             </div>
           </div>
+
+          <label class="sync-scenario-label">
+            <input type="checkbox" name="auto_publish" checked>
+            <div><b>انتشار خودکار در فصل پس از ساخت</b><small>اگر فعال باشد، سؤال‌های جدید بلافاصله در کنار سایر سؤال‌های همان فصل نمایش داده می‌شوند.</small></div>
+          </label>
 
           <div class="ai-gen-actions">
             <button class="btn btn-primary" type="submit" id="adm-ai-submit" ${profiles.length ? "" : "disabled"}>${ico("sparkles")} شروع تولید سؤال</button>
@@ -2525,13 +3075,12 @@
         </form>
 
         <aside class="card ai-gen-aside">
-          <h3>${ico("route")} روند تولید در سرور</h3>
+          <h3>${ico("route")} روند یکپارچه‌ی افزودن سؤال</h3>
           <ol class="ai-steps">
-            <li><div><b>انتخاب دسته</b><span>دسته‌های دارای واژه‌ی «فلوچارت» تمرین فلوچارت با ورودی عددی و بقیه تمرین C++ تولید می‌کنند.</span></div></li>
-            <li><div><b>اجرای پس‌زمینه</b><span>درخواست در صف پس‌زمینه اجرا می‌شود و وضعیت آن به‌صورت زنده پیگیری می‌گردد.</span></div></li>
-            <li><div><b>پیش‌نمایش و انتشار</b><span>در تب «سؤالات و پیش‌نویس‌ها» صورت مسئله و آزمون‌ها را ببینید و با یک کلیک منتشر کنید.</span></div></li>
+            <li><div><b>تولید با آزمون</b><span>مدل هوش مصنوعی سؤال‌ها را همراه با ۵ تا ۱۲ آزمون ورودی/خروجی می‌سازد.</span></div></li>
+            <li><div><b>ادغام در فصل</b><span>با انتشار، سؤال‌ها دقیقاً به لیست تمرین‌های همان فصل و با تمایز سطح دشواری اضافه می‌شوند.</span></div></li>
+            <li><div><b>بررسی و ویرایش</b><span>در هر زمان می‌توانید روی سؤال کلیک کنید، تستش کنید، ویرایش یا حذف کنید.</span></div></li>
           </ol>
-          <div class="ai-aside-note">${ico("info")} برای فلوچارت‌ها، ورودی همه‌ی آزمون‌ها عددی خواهد بود تا با مفسر سمت سرور سازگار باشد.</div>
         </aside>
       </div>`;
 
@@ -2553,14 +3102,13 @@
       const query = String(fd.get("query") || "").trim();
       const count = Math.max(1, Math.min(8, Number(fd.get("count")) || 1));
       const scenario = Boolean(fd.get("scenario"));
+      const autoPublish = Boolean(fd.get("auto_publish"));
 
       if (query.length < 3) { toast("توضیح کوتاه است", "حداقل ۳ کاراکتر وارد کنید.", "warn"); return; }
 
-      submitBtn.classList.add("is-loading");
-      submitBtn.disabled = true;
-      statusEl.textContent = "";
-      doneWrap.hidden = true;
-      progWrap.hidden = false;
+      const prevIds = new Set((adminUi.data?.items || []).map((x) => x.id));
+      submitBtn.classList.add("is-loading"); submitBtn.disabled = true;
+      statusEl.textContent = ""; doneWrap.hidden = true; progWrap.hidden = false;
       progTxt.textContent = "در حال ثبت درخواست در صف سرور…";
 
       let elapsed = 0;
@@ -2581,24 +3129,51 @@
           if (st.status !== "pending") { finalJob = st; break; }
         }
         clearInterval(ticker);
-        progWrap.hidden = true;
         if (!finalJob) throw new Error("زمان انتظار برای پاسخ سرور به پایان رسید.");
         if (finalJob.status === "failed") throw new Error(finalJob.detail || "تولید سؤال ناموفق بود.");
 
         await loadAdminData();
+        const createdIds = (adminUi.data.items || []).filter((x) => !prevIds.has(x.id)).map((x) => x.id);
+        let publishedNow = false;
+        if (autoPublish && createdIds.length) {
+          progTxt.textContent = "در حال انتشار سؤال‌های جدید در فصل…";
+          await api("/api/admin/bulk", { method: "POST", body: { ids: createdIds, action: "publish", category } });
+          await loadAdminData();
+          await refreshState();
+          publishedNow = true;
+        }
+        progWrap.hidden = true;
+
+        const targetCh = serverCatToChapterId(category, getServerCatName(category));
         statusEl.className = "ai-gen-status ok";
-        statusEl.textContent = `${fa(finalJob.detail || count)} سؤال جدید ساخته شد.`;
+        statusEl.textContent = publishedNow
+          ? `${fa(createdIds.length || count)} سؤال ساخته و در فصل منتشر شد.`
+          : `${fa(createdIds.length || count)} سؤال جدید به‌صورت پیش‌نویس ساخته شد.`;
+
         doneWrap.hidden = false;
         doneWrap.innerHTML = `<div class="sync-verdict ok">
-          <span>${fa(finalJob.detail || count)} سؤال جدید به‌صورت پیش‌نویس ذخیره شد.</span>
-          <button class="btn btn-sm btn-primary" type="button" id="view-new-drafts">بازبینی و انتشار پیش‌نویس‌ها</button>
+          <span>${publishedNow ? "سؤال‌های جدید به فصل اضافه شدند!" : `${fa(createdIds.length || count)} پیش‌نویس جدید آماده بازبینی است.`}</span>
+          ${!publishedNow && createdIds.length ? '<button class="btn btn-sm btn-primary" type="button" id="ai-pub-now">انتشار فوری همه در فصل</button>' : ""}
+          <a class="btn btn-sm btn-outline" href="/#/chapter/${encodeURIComponent(targetCh)}">مشاهده در فصل</a>
+          <button class="btn btn-sm btn-ghost" type="button" id="ai-go-list">مدیریت در فهرست سؤالات</button>
         </div>`;
-        $("#view-new-drafts", doneWrap).addEventListener("click", () => {
-          adminUi.qFilter = { q: "", cat: category, status: "draft", origin: "ai" };
+
+        $("#ai-pub-now", doneWrap)?.addEventListener("click", async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            await api("/api/admin/bulk", { method: "POST", body: { ids: createdIds, action: "publish", category } });
+            await loadAdminData();
+            await refreshState();
+            toast("منتشر شد!", "سؤال‌ها به فصل اضافه شدند.", "success", 3200);
+            paintAdminShell();
+          } catch (err) { e.currentTarget.disabled = false; toast("خطا", err.message, "error"); }
+        });
+        $("#ai-go-list", doneWrap).addEventListener("click", () => {
+          adminUi.qFilter = { q: "", chapter: targetCh, diff: "", status: "all" };
           adminUi.tab = "questions";
           paintAdminShell();
         });
-        toast("تولید موفق!", `${fa(finalJob.detail || count)} پیش‌نویس آماده بازبینی است.`, "success", 4500);
+        toast("تولید موفق!", publishedNow ? "سؤال‌ها به فصل اضافه شدند." : "پیش‌نویس‌ها ذخیره شدند.", "success", 4500);
         form.query.value = "";
       } catch (err) {
         clearInterval(ticker);
@@ -2613,77 +3188,52 @@
     });
   }
 
-  function openQuestionPreview(item, cat) {
-    const cases = Array.isArray(item.cases) ? item.cases : [];
-    const m = openModal(`
-      <h2>${ico("eye")} پیش‌نمایش سؤال</h2>
-      <div class="row" style="margin-bottom:12px">
-        <span class="badge ${item.live ? "badge-success" : "badge-warn"}">${item.live ? "منتشرشده" : "پیش‌نویس"}</span>
-        ${diffBadge(item.level)}
-        <span class="tag">${esc(cat?.name || item.category)} (${cat?.mode === "flow" ? "فلوچارت" : "C++"})</span>
-        <span class="tag">${fa(cases.length)} آزمون</span>
-      </div>
-      <h3 style="margin-bottom:8px">${esc(item.title)}</h3>
-      <div class="sync-preview-body">${esc(item.body)}</div>
-      <h3 style="font-size:.9rem;margin-bottom:8px">آزمون‌های ثبت‌شده (آزمون ۱ نمونه عمومی است)</h3>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>#</th><th>ورودی‌ها (inputs)</th><th>خروجی مورد انتظار (outputs)</th></tr></thead>
-          <tbody>
-            ${cases.map((c, idx) => `<tr>
-              <td class="tnum">${fa(idx + 1)}${idx === 0 ? ' <span class="badge badge-brand">نمونه</span>' : ""}</td>
-              <td dir="ltr" style="font-family:var(--mono);font-size:.8rem">${esc(formatScalarListForEdit(c.inputs))}</td>
-              <td dir="ltr" style="font-family:var(--mono);font-size:.8rem">${esc(formatScalarListForEdit(c.outputs))}</td>
-            </tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-      <div class="row" style="justify-content:flex-end;margin-top:16px">
-        <button class="btn btn-outline" type="button" id="qp-edit">${ico("edit")} ویرایش</button>
-        <button class="btn btn-primary" type="button" id="qp-close">بستن</button>
-      </div>`, { wide: true });
-    $("#qp-close", m.el).addEventListener("click", m.close);
-    $("#qp-edit", m.el).addEventListener("click", () => { m.close(); openQuestionEditor(item.id); });
-  }
-
-  function paintAdminQuestionsTab(host) {
+  function paintAdminQuestionsTab(host, allQuestions) {
     const cats = adminUi.data.cats || [];
-    const catMap = new Map(cats.map((c) => [c.id, c]));
     const f = adminUi.qFilter;
-    const originLabels = { ai: "هوش مصنوعی", manual: "دستی", seed: "اولیه" };
+    const deletedDefaultCount = adminOverrides.deletedCount();
+    const extraCats = cats.filter((c) => !EDU_CH_MAP.has(serverCatToChapterId(c.id, c.name)));
+    const qMap = new Map(allQuestions.map((x) => [x.id, x]));
 
     host.innerHTML = `
       <div class="sync-bar">
         <div class="search-box" style="min-width:200px">
           ${ico("search")}
-          <input id="aq-search" type="search" placeholder="جست‌وجو در عنوان سؤال…" value="${esc(f.q)}">
+          <input id="aq-search" type="search" placeholder="جست‌وجو در عنوان همه‌ی سؤالات…" value="${esc(f.q)}">
         </div>
         <select class="select" id="aq-cat">
-          <option value="">همه‌ی دسته‌ها</option>
-          ${cats.map((c) => `<option value="${esc(c.id)}" ${f.cat === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          <option value="">همه‌ی فصل‌ها</option>
+          ${EDU_CHAPTERS.map((c) => `<option value="${esc(c.id)}" ${f.chapter === c.id ? "selected" : ""}>${fa(c.order)}. ${esc(c.title)}</option>`).join("")}
+          ${extraCats.map((c) => `<option value="${esc(c.id)}" ${f.chapter === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+        </select>
+        <select class="select" id="aq-diff">
+          <option value="">همه‌ی سطوح</option>
+          <option value="easy" ${f.diff === "easy" ? "selected" : ""}>آسان</option>
+          <option value="medium" ${f.diff === "medium" ? "selected" : ""}>متوسط</option>
+          <option value="hard" ${f.diff === "hard" ? "selected" : ""}>سخت</option>
+          <option value="advanced" ${f.diff === "advanced" ? "selected" : ""}>پیشرفته</option>
+          <option value="final" ${f.diff === "final" ? "selected" : ""}>جامع</option>
         </select>
         <select class="select" id="aq-status">
           <option value="all" ${f.status === "all" ? "selected" : ""}>همه‌ی وضعیت‌ها</option>
           <option value="live" ${f.status === "live" ? "selected" : ""}>منتشرشده</option>
-          <option value="draft" ${f.status === "draft" ? "selected" : ""}>پیش‌نویس</option>
+          <option value="draft" ${f.status === "draft" ? "selected" : ""}>پیش‌نویس / مخفی</option>
         </select>
-        <select class="select" id="aq-origin">
-          <option value="all" ${f.origin === "all" ? "selected" : ""}>همه‌ی منابع</option>
-          <option value="ai" ${f.origin === "ai" ? "selected" : ""}>هوش مصنوعی (AI)</option>
-          <option value="manual" ${f.origin === "manual" ? "selected" : ""}>دستی</option>
-          <option value="seed" ${f.origin === "seed" ? "selected" : ""}>اولیه (Seed)</option>
-        </select>
-        <button class="btn btn-primary btn-sm" type="button" id="aq-new" style="margin-inline-start:auto">${ico("plus")} سؤال دستی جدید</button>
+        <button class="btn btn-primary btn-sm" type="button" id="aq-new" style="margin-inline-start:auto">${ico("plus")} افزودن سؤال جدید</button>
       </div>
+
+      ${deletedDefaultCount ? `
+        <div class="row" style="justify-content:flex-end;margin-bottom:10px">
+          <button class="btn btn-sm btn-outline" type="button" id="aq-restore-defaults">${ico("refresh")} بازیابی ${fa(deletedDefaultCount)} سؤال پیش‌فرض حذف‌شده</button>
+        </div>` : ""}
 
       <div class="sync-bulk-bar" id="aq-bulk-bar" hidden>
         <b id="aq-sel-count"></b>
         <select class="select" id="aq-bulk-cat" style="padding:6px 28px 6px 10px;font-size:.8rem">
           ${cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}
         </select>
-        <button class="btn btn-sm btn-primary" type="button" data-bulk="publish">انتشار در دسته</button>
-        <button class="btn btn-sm btn-outline" type="button" data-bulk="move">انتقال به دسته</button>
-        <button class="btn btn-sm btn-outline" type="button" data-bulk="hide">تبدیل به پیش‌نویس</button>
+        <button class="btn btn-sm btn-primary" type="button" data-bulk="publish">انتشار</button>
+        <button class="btn btn-sm btn-outline" type="button" data-bulk="hide">مخفی‌سازی</button>
         <button class="btn btn-sm btn-danger" type="button" data-bulk="delete">حذف گروهی</button>
         <button class="btn btn-sm btn-ghost" type="button" id="aq-clear-sel">لغو انتخاب</button>
       </div>
@@ -2696,6 +3246,13 @@
       </div>
 
       <div class="stack" id="aq-list"></div>`;
+
+    $("#aq-restore-defaults", host)?.addEventListener("click", async () => {
+      if (!await confirmDialog({ title: "بازیابی سؤالات پیش‌فرض", message: "همه‌ی سؤالات پیش‌فرض حذف‌شده دوباره برگردانده شوند؟", confirmText: "بازیابی" })) return;
+      adminOverrides.restoreDeleted();
+      paintAdminShell();
+      toast("بازیابی شد", "", "success", 2400);
+    });
 
     const listEl = $("#aq-list", host);
     const bulkBar = $("#aq-bulk-bar", host);
@@ -2714,22 +3271,23 @@
 
     function paintRows() {
       const q = f.q.trim().toLowerCase();
-      filtered = (adminUi.data.items || []).filter((it) => {
-        if (q && !it.title.toLowerCase().includes(q)) return false;
-        if (f.cat && it.category !== f.cat) return false;
+      filtered = allQuestions.filter((it) => {
+        if (q && !`${it.title} ${it.chapterTitle} ${it.id}`.toLowerCase().includes(q)) return false;
+        if (f.chapter && it.chapter !== f.chapter) return false;
+        if (f.diff && it.difficulty !== f.diff) return false;
         if (f.status === "live" && !it.live) return false;
         if (f.status === "draft" && it.live) return false;
-        if (f.origin !== "all" && it.origin !== f.origin) return false;
         return true;
-      });
+      }).sort((a, b) => (DIFF_RANK[a.difficulty] ?? 9) - (DIFF_RANK[b.difficulty] ?? 9));
+
       countEl.textContent = `${fa(filtered.length)} سؤال`;
       if (!filtered.length) {
         listEl.innerHTML = `<div class="empty">${ico("layers")}<h3>سؤالی با این فیلتر پیدا نشد</h3></div>`;
         updateBulkBar();
         return;
       }
+
       listEl.innerHTML = filtered.map((it) => {
-        const cat = catMap.get(it.category);
         const checked = adminUi.selectedIds.has(it.id);
         return `
           <div class="sync-q-row ${it.live ? "" : "draft"} ${checked ? "selected" : ""}">
@@ -2737,16 +3295,15 @@
             <div class="sync-q-main">
               <div class="sync-q-title">${esc(it.title)}</div>
               <div class="sync-q-meta">
-                <span class="badge ${it.live ? "badge-success" : "badge-warn"}">${it.live ? "منتشرشده" : "پیش‌نویس"}</span>
-                ${diffBadge(it.level)}
-                <span class="tag">${esc(cat?.name || it.category)} (${cat?.mode === "flow" ? "فلوچارت" : "C++"})</span>
-                <span class="tag">${esc(originLabels[it.origin] || it.origin)}</span>
-                <span class="tag">${fa((it.cases || []).length)} آزمون</span>
-                <span class="dim" style="font-size:.72rem">${formatDate(it.created, true)}</span>
+                <span class="badge ${it.live ? "badge-success" : "badge-warn"}">${it.live ? "منتشرشده" : "پیش‌نویس / مخفی"}</span>
+                ${diffBadge(it.difficulty)}
+                <span class="tag">${esc(it.chapterTitle)}</span>
+                ${it.casesCount ? `<span class="tag">${fa(it.casesCount)} ${it.kind === "edu_flow" ? "معیار" : "آزمون"}</span>` : ""}
+                ${it.created ? `<span class="dim" style="font-size:.72rem">${formatDate(it.created, true)}</span>` : ""}
               </div>
             </div>
             <div class="sync-q-actions">
-              <button class="btn btn-sm btn-outline" type="button" data-qprev="${esc(it.id)}">${ico("eye")} پیش‌نمایش</button>
+              <button class="btn btn-sm btn-outline" type="button" data-qopen="${esc(it.id)}">${ico("eye")} بررسی و تست</button>
               <button class="btn btn-sm btn-outline" type="button" data-qedit="${esc(it.id)}">${ico("edit")} ویرایش</button>
               <button class="btn btn-sm ${it.live ? "btn-outline" : "btn-primary"}" type="button" data-qtoggle="${esc(it.id)}">
                 ${it.live ? `${ico("eyeOff")} مخفی` : `${ico("check")} انتشار`}
@@ -2756,87 +3313,95 @@
           </div>`;
       }).join("");
 
-      listEl.querySelectorAll("[data-qcb]").forEach((cb) => {
-        cb.addEventListener("change", () => {
-          if (cb.checked) adminUi.selectedIds.add(cb.dataset.qcb);
-          else adminUi.selectedIds.delete(cb.dataset.qcb);
-          cb.closest(".sync-q-row").classList.toggle("selected", cb.checked);
-          updateBulkBar();
-        });
-      });
-      listEl.querySelectorAll("[data-qprev]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const item = adminUi.data.items.find((x) => x.id === btn.dataset.qprev);
-          if (item) openQuestionPreview(item, catMap.get(item.category));
-        });
-      });
-      listEl.querySelectorAll("[data-qedit]").forEach((btn) => btn.addEventListener("click", () => openQuestionEditor(btn.dataset.qedit)));
-      listEl.querySelectorAll("[data-qtoggle]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const item = adminUi.data.items.find((x) => x.id === btn.dataset.qtoggle);
-          if (!item) return;
-          btn.disabled = true;
-          try {
-            await api("/api/admin/bulk", { method: "POST", body: { ids: [item.id], action: item.live ? "hide" : "publish", category: item.category } });
+      listEl.querySelectorAll("[data-qcb]").forEach((cb) => cb.addEventListener("change", () => {
+        if (cb.checked) adminUi.selectedIds.add(cb.dataset.qcb);
+        else adminUi.selectedIds.delete(cb.dataset.qcb);
+        cb.closest(".sync-q-row").classList.toggle("selected", cb.checked);
+        updateBulkBar();
+      }));
+
+      listEl.querySelectorAll("[data-qopen]").forEach((btn) => btn.addEventListener("click", () => {
+        const it = qMap.get(btn.dataset.qopen);
+        if (it) openUnifiedExercise(it);
+      }));
+
+      listEl.querySelectorAll("[data-qedit]").forEach((btn) => btn.addEventListener("click", () => {
+        const it = qMap.get(btn.dataset.qedit);
+        if (it) editAnyExercise(it, () => renderAdmin());
+      }));
+
+      listEl.querySelectorAll("[data-qtoggle]").forEach((btn) => btn.addEventListener("click", async () => {
+        const it = qMap.get(btn.dataset.qtoggle);
+        if (!it) return;
+        btn.disabled = true;
+        try {
+          if (it.kind === "server") {
+            await api("/api/admin/bulk", { method: "POST", body: { ids: [it.id], action: it.live ? "hide" : "publish", category: it.category } });
             await loadAdminData();
             await refreshState().catch(() => {});
-            paintAdminShell();
-            toast(item.live ? "تبدیل به پیش‌نویس شد" : "سؤال منتشر شد", "", "success", 2400);
-          } catch (err) { btn.disabled = false; toast("عملیات انجام نشد", err.message, "error"); }
-        });
-      });
-      listEl.querySelectorAll("[data-qdel]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const item = adminUi.data.items.find((x) => x.id === btn.dataset.qdel);
-          if (!item) return;
-          if (!await confirmDialog({ title: "حذف سؤال", message: `سؤال «${item.title}» برای همیشه حذف شود؟`, confirmText: "حذف قطعی", danger: true })) return;
-          try {
-            await api("/api/admin/bulk", { method: "POST", body: { ids: [item.id], action: "delete", category: "" } });
-            await loadAdminData();
-            await refreshState().catch(() => {});
-            paintAdminShell();
-            toast("حذف شد", "", "success", 2200);
-          } catch (err) { toast("حذف نشد", err.message, "error"); }
-        });
-      });
+          } else {
+            adminOverrides.setHidden([it.id], it.live);
+          }
+          paintAdminShell();
+          toast(it.live ? "سؤال مخفی شد" : "سؤال منتشر شد", "", "success", 2200);
+        } catch (err) { btn.disabled = false; toast("عملیات انجام نشد", err.message, "error"); }
+      }));
+
+      listEl.querySelectorAll("[data-qdel]").forEach((btn) => btn.addEventListener("click", () => {
+        const it = qMap.get(btn.dataset.qdel);
+        if (it) deleteAnyExercise(it, () => renderAdmin());
+      }));
+
       updateBulkBar();
     }
 
     $("#aq-search", host).addEventListener("input", (e) => { f.q = e.target.value; paintRows(); });
-    $("#aq-cat", host).addEventListener("change", (e) => { f.cat = e.target.value; paintRows(); });
+    $("#aq-cat", host).addEventListener("change", (e) => { f.chapter = e.target.value; paintRows(); });
+    $("#aq-diff", host).addEventListener("change", (e) => { f.diff = e.target.value; paintRows(); });
     $("#aq-status", host).addEventListener("change", (e) => { f.status = e.target.value; paintRows(); });
-    $("#aq-origin", host).addEventListener("change", (e) => { f.origin = e.target.value; paintRows(); });
-    $("#aq-new", host).addEventListener("click", () => openQuestionEditor("new"));
+    $("#aq-new", host).addEventListener("click", () => openQuestionEditor("new", f.chapter ? chapterToServerCatId(f.chapter) : null, () => renderAdmin()));
     $("#aq-clear-sel", host).addEventListener("click", () => { adminUi.selectedIds.clear(); paintRows(); });
     selectAllCb.addEventListener("change", () => {
       if (selectAllCb.checked) filtered.forEach((x) => adminUi.selectedIds.add(x.id));
       else filtered.forEach((x) => adminUi.selectedIds.delete(x.id));
       paintRows();
     });
-    host.querySelectorAll("[data-bulk]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const action = btn.dataset.bulk;
-        const ids = [...adminUi.selectedIds];
-        if (!ids.length) return;
-        if (action === "delete" && !await confirmDialog({ title: "حذف گروهی سؤالات", message: `${fa(ids.length)} سؤال انتخاب‌شده حذف شوند؟`, confirmText: "حذف قطعی", danger: true })) return;
-        try {
-          await api("/api/admin/bulk", { method: "POST", body: { ids, action, category: bulkCatSel.value || "" } });
-          adminUi.selectedIds.clear();
+
+    host.querySelectorAll("[data-bulk]").forEach((btn) => btn.addEventListener("click", async () => {
+      const action = btn.dataset.bulk;
+      const ids = [...adminUi.selectedIds];
+      if (!ids.length) return;
+      if (action === "delete" && !await confirmDialog({ title: "حذف گروهی سؤالات", message: `${fa(ids.length)} سؤال انتخاب‌شده حذف شوند؟`, confirmText: "حذف قطعی", danger: true })) return;
+      const srvIds = ids.filter((id) => qMap.get(id)?.kind === "server");
+      const eduIds = ids.filter((id) => qMap.get(id)?.kind !== "server");
+      try {
+        if (srvIds.length) {
+          await api("/api/admin/bulk", { method: "POST", body: { ids: srvIds, action, category: bulkCatSel.value || "" } });
           await loadAdminData();
           await refreshState().catch(() => {});
-          paintAdminShell();
-          toast("عملیات گروهی انجام شد", "", "success", 2600);
-        } catch (err) { toast("خطا", err.message, "error", 5000); }
-      });
-    });
+        }
+        if (eduIds.length) {
+          if (action === "delete") adminOverrides.deleteIds(eduIds);
+          else if (action === "hide") adminOverrides.setHidden(eduIds, true);
+          else if (action === "publish") adminOverrides.setHidden(eduIds, false);
+        }
+        adminUi.selectedIds.clear();
+        paintAdminShell();
+        toast("عملیات گروهی انجام شد", "", "success", 2600);
+      } catch (err) { toast("خطا", err.message, "error", 5000); }
+    }));
+
     paintRows();
   }
 
-  async function openQuestionEditor(id) {
+  async function openQuestionEditor(id, defaultCatId = null, onSaved = null) {
     const isNew = id === "new";
+    if (!adminUi.data) {
+      try { adminUi.data = await api("/api/admin"); } catch (err) { toast("خطا", err.message, "error"); return; }
+    }
     const cats = adminUi.data.cats || [];
     let item = {
-      title: "", body: "", level: "easy", category: cats[0]?.id || "c0",
+      title: "", body: "", level: "easy", category: defaultCatId || cats[0]?.id || "c0",
       cases: [{ inputs: [2, 3], outputs: [5] }, { inputs: [0, 0], outputs: [0] }, { inputs: [-4, 10], outputs: [6] }],
     };
     if (!isNew) {
@@ -2845,13 +3410,13 @@
     }
 
     const m = openModal(`
-      <h2>${ico("edit")} ${isNew ? "ایجاد سؤال جدید" : "ویرایش سؤال"}</h2>
-      <p class="modal-sub">${isNew ? "سؤال جدید به‌صورت پیش‌نویس ذخیره می‌شود." : "تغییر متن یا آزمون‌ها، سؤال را به پیش‌نویس برمی‌گرداند و نسخه‌ی آن را افزایش می‌دهد."}</p>
+      <h2>${ico("edit")} ${isNew ? "افزودن سؤال جدید" : "ویرایش سؤال"}</h2>
+      <p class="modal-sub">سؤال جدید در پایگاه‌داده ذخیره و در صورت انتخاب، بلافاصله در فصل مربوطه منتشر می‌شود.</p>
       <div class="form-error" id="qe-err" hidden></div>
       <form id="qe-form" novalidate>
         <label class="admin-field"><span>عنوان سؤال</span><input class="input" name="title" maxlength="140" required value="${esc(item.title)}"></label>
         <div class="admin-form-grid">
-          <label class="admin-field"><span>دسته‌بندی</span>
+          <label class="admin-field"><span>فصل / دسته‌بندی</span>
             <select class="input" name="category">${cats.map((c) => `<option value="${esc(c.id)}" ${item.category === c.id ? "selected" : ""}>${esc(c.name)} (${c.mode === "flow" ? "فلوچارت" : "C++"})</option>`).join("")}</select>
           </label>
           <label class="admin-field"><span>سطح دشواری</span>
@@ -2864,13 +3429,17 @@
         </div>
         <label class="admin-field"><span>صورت مسئله</span><textarea class="input" name="body" rows="6" maxlength="6000" required>${esc(item.body)}</textarea></label>
         <div class="admin-section-head">
-          <div><h3>آزمون‌ها (حداقل ۳ آزمون با ورودی متمایز)</h3><p>مقادیر را با فاصله جدا کنید (یا آرایه‌ی JSON بنویسید).</p></div>
+          <div><h3>آزمون‌ها (حداقل ۳ آزمون با ورودی متمایز)</h3><p>مقادیر را با فاصله جدا کنید (برای فلوچارت ورودی‌ها عدد باشند).</p></div>
           <button class="btn btn-sm btn-outline" type="button" id="qe-add-case">${ico("plus")} افزودن آزمون</button>
         </div>
-        <div class="stack" id="qe-cases" style="max-height:260px;overflow:auto;padding:2px"></div>
-        <div class="row" style="justify-content:flex-end;margin-top:16px">
+        <div class="stack" id="qe-cases" style="max-height:240px;overflow:auto;padding:2px"></div>
+        <label class="sync-scenario-label" style="margin-top:12px">
+          <input type="checkbox" name="publish_now" ${isNew || item.live ? "checked" : ""}>
+          <div><b>انتشار فوری در فصل پس از ذخیره</b><small>سؤال بلافاصله در کنار سایر تمرین‌های فصل نمایش داده شود.</small></div>
+        </label>
+        <div class="row" style="justify-content:flex-end;margin-top:14px">
           <button class="btn btn-outline" type="button" id="qe-cancel">انصراف</button>
-          <button class="btn btn-primary" type="submit" id="qe-save">${isNew ? "ذخیره پیش‌نویس" : "ذخیره تغییرات"}</button>
+          <button class="btn btn-primary" type="submit" id="qe-save">${isNew ? "افزودن سؤال" : "ذخیره تغییرات"}</button>
         </div>
       </form>`, { wide: true });
 
@@ -2909,6 +3478,8 @@
       ev.preventDefault();
       errEl.hidden = true;
       const fd = new FormData(form);
+      const category = String(fd.get("category") || "");
+      const publishNow = Boolean(fd.get("publish_now"));
       let cases;
       try {
         cases = Array.from(casesHost.children).map((row, idx) => {
@@ -2918,19 +3489,33 @@
           return { inputs, outputs };
         });
       } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
-      saveBtn.classList.add("is-loading");
-      saveBtn.disabled = true;
+
+      const prevIds = new Set((adminUi.data?.items || []).map((x) => x.id));
+      saveBtn.classList.add("is-loading"); saveBtn.disabled = true;
       try {
         await api(`/api/admin/question/${encodeURIComponent(id)}`, {
           method: "POST",
-          body: { title: String(fd.get("title") || "").trim(), body: String(fd.get("body") || "").trim(), level: String(fd.get("level") || "easy"), category: String(fd.get("category") || ""), cases },
+          body: { title: String(fd.get("title") || "").trim(), body: String(fd.get("body") || "").trim(), level: String(fd.get("level") || "easy"), category, cases },
         });
-        m.close();
         await loadAdminData();
-        await refreshState().catch(() => {});
-        paintAdminShell();
-        toast("ذخیره شد", "", "success", 2800);
-      } catch (err) { errEl.textContent = err.message; errEl.hidden = false; saveBtn.classList.remove("is-loading"); saveBtn.disabled = false; }
+        if (publishNow) {
+          let targetId = isNew
+            ? (adminUi.data.items || []).find((x) => !prevIds.has(x.id))?.id
+            : id;
+          if (targetId) {
+            await api("/api/admin/bulk", { method: "POST", body: { ids: [targetId], action: "publish", category } });
+            await loadAdminData();
+          }
+        }
+        await refreshState();
+        m.close();
+        toast("ذخیره شد", publishNow ? "سؤال در فصل منتشر شد." : "تغییرات ذخیره شد.", "success", 2800);
+        if (onSaved) onSaved();
+        else paintAdminShell();
+      } catch (err) {
+        errEl.textContent = err.message; errEl.hidden = false;
+        saveBtn.classList.remove("is-loading"); saveBtn.disabled = false;
+      }
     });
   }
 
@@ -3050,8 +3635,7 @@
       </div>`;
 
     host.querySelectorAll("[data-uact]").forEach((btn) => btn.addEventListener("click", async () => {
-      const uid = btn.dataset.uid;
-      const act = btn.dataset.uact;
+      const uid = btn.dataset.uid, act = btn.dataset.uact;
       if ((act === "delete" || act === "reset") && !await confirmDialog({ title: act === "delete" ? "حذف دانشجو" : "ریست پیشرفت", message: act === "delete" ? "حساب دانشجو حذف شود؟" : "پیشرفت دانشجو پاک شود؟", confirmText: "تأیید", danger: act === "delete" })) return;
       try { await api(`/api/admin/user/${encodeURIComponent(uid)}/${act}`, { method: "POST", body: {} }); await loadAdminData(); paintAdminShell(); toast("انجام شد", "", "success", 2200); }
       catch (err) { toast("خطا", err.message, "error"); }
@@ -3063,8 +3647,7 @@
       catch (err) { toast("خطا", err.message, "error", 4800); }
     });
     host.querySelectorAll("[data-mact]").forEach((btn) => btn.addEventListener("click", async () => {
-      const mid = btn.dataset.mid;
-      const act = btn.dataset.mact;
+      const mid = btn.dataset.mid, act = btn.dataset.mact;
       if (act === "delete" && !await confirmDialog({ title: "حذف مدیر همکار", message: "این حساب مدیر حذف شود؟", confirmText: "حذف", danger: true })) return;
       try { await api(`/api/admin/managers/${encodeURIComponent(mid)}/${act}`, { method: "POST", body: {} }); await loadAdminData(); paintAdminShell(); toast("انجام شد", "", "success", 2200); }
       catch (err) { toast("خطا", err.message, "error"); }
@@ -3092,7 +3675,7 @@
           </div>
           <div class="stack" id="as-profiles"></div>
           <div class="admin-form-grid" style="margin-top:14px">
-            <label class="admin-field"><span>پراکسی اختیاری (PROXY_URL)</span><input class="input" id="as-proxy" dir="ltr" placeholder="${hasProxy ? "پراکسی ذخیره شده (برای تغییر مقدار جدید بنویسید)" : "http://host:8080"}"></label>
+            <label class="admin-field"><span>پراکسی اختیاری (PROXY_URL)</span><input class="input" id="as-proxy" dir="ltr" placeholder="${hasProxy ? "پراکسی ذخیره شده (برای تغییر مقدار جدید بنویسید)" : "http://127.0.0.1:10808"}"></label>
             <div style="display:flex;align-items:center;padding-top:14px"><label class="admin-switch"><input type="checkbox" id="as-clear-proxy"><span></span> حذف پراکسی ذخیره‌شده</label></div>
           </div>
           <div class="row" style="margin-top:12px">
@@ -3103,7 +3686,7 @@
 
         <div class="card card-pad">
           <div class="admin-section-head" style="margin-top:0">
-            <div><h3>${ico("terminal")} کامپایلر آنلاین C++ (Judge0 CE)</h3><p>در صورت تنظیم، کدهای C++ دانشجویان در کارگاه رسمی روی سرور Judge0 داوری می‌شوند.</p></div>
+            <div><h3>${ico("terminal")} کامپایلر آنلاین C++ (Judge0 CE)</h3><p>در صورت تنظیم، کدهای C++ دانشجویان روی سرور Judge0 داوری می‌شوند.</p></div>
             <span class="sync-status-pill ${comp.base ? "ok" : "warn"}">${comp.base ? "تنظیم شده" : "تنظیم نشده (اجرای محلی)"}</span>
           </div>
           <form id="as-comp-form" class="stack" novalidate>
@@ -3132,10 +3715,7 @@
 
     const profHost = $("#as-profiles", host);
     function drawProfiles() {
-      if (!profiles.length) {
-        profHost.innerHTML = '<p class="dim" style="font-size:.84rem;margin:6px 0">هنوز سرویسی اضافه نشده است. روی «افزودن سرویس» کلیک کنید.</p>';
-        return;
-      }
+      if (!profiles.length) { profHost.innerHTML = '<p class="dim" style="font-size:.84rem;margin:6px 0">هنوز سرویسی اضافه نشده است.</p>'; return; }
       profHost.innerHTML = profiles.map((pr, idx) => `
         <div class="sync-profile-card" data-pidx="${idx}">
           <div class="row" style="justify-content:space-between">
@@ -3203,9 +3783,8 @@
       } catch (err) { toast("ذخیره نشد", err.message, "error", 5500); btn.classList.remove("is-loading"); btn.disabled = false; }
     });
     $("#as-comp-test", host).addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget;
-      btn.classList.add("is-loading"); btn.disabled = true;
-      try { await api("/api/admin/compiler/test", { method: "POST", body: {} }); toast("کامپایلر آماده است", "آزمون نمونه‌ی C++ با موفقیت اجرا شد.", "success", 3600); }
+      const btn = ev.currentTarget; btn.classList.add("is-loading"); btn.disabled = true;
+      try { await api("/api/admin/compiler/test", { method: "POST", body: {} }); toast("کامپایلر آماده است", "", "success", 3600); }
       catch (err) { toast("تست کامپایلر ناموفق بود", err.message, "error", 5500); }
       finally { btn.classList.remove("is-loading"); btn.disabled = false; }
     });
@@ -3217,46 +3796,16 @@
   }
 
   // =========================================================================
-  // Full Floating Kodi Guide (contextual tips + next-tip rotation)
+  // Floating Kodi Guide
   // =========================================================================
   const GUIDE_DATA = {
-    home: {
-      title: "سلام! من کودی‌ام",
-      intro: "راهنمای کوچک تو در Codino. قرار نیست از اول همه‌چیز را بدانی؛ فقط قدم اول را بردار.",
-      tips: ["از «مسیر یادگیری» شروع کن؛ ۱۱ فصل به ترتیب روی هم ساخته شده‌اند.", "تمرین‌های رسمی سرور با داوری واقعی و تولیدشده با AI در «بانک تمرین‌ها» قرار دارند.", "برای ثبت پیشرفت در دیتابیس سرور، یک حساب دانشجو بساز."],
-      links: [{ href: "/#/path", label: "شروع مسیر یادگیری", icon: "route" }, { href: "/#/chapter/flowchart", label: "فصل فلوچارت", icon: "flow", ghost: true }],
-    },
-    path: {
-      title: "مسیر را قدم‌به‌قدم برو",
-      intro: "هر فصل روی فصل قبلی سوار می‌شود. اگر جایی گیر کردی درس‌نامه و مثال‌های همان فصل را دوباره ببین.",
-      tips: ["روی فصل‌های ناتمام تمرکز کن؛ نوار پیشرفت وضعیتت را نشان می‌دهد.", "تمرین‌های آسان را اول حل کن تا مفهوم جا بیفتد.", "دسته‌های رسمی سرور در بالای صفحه آماده حل هستند."],
-      links: [{ href: "/#/problems", label: "بانک تمرین‌ها", icon: "grid" }],
-    },
-    chapter: {
-      title: "قبل از حل تمرین",
-      intro: "درس‌نامه را کامل بخوان، مثال‌های Python و C++ را مقایسه کن و بعد سراغ تمرین‌ها برو.",
-      tips: ["جدول‌های مقایسه و بخش «اشتباه‌های رایج» را رد نکن.", "خروجی مثال‌ها را قبل از دیدن جواب حدس بزن.", "اگر تمرینی گیر کرد، اول خودت تلاش کن و بعد تب راهنما را باز کن."],
-    },
-    problems: {
-      title: "تمرین مناسب را پیدا کن",
-      intro: "می‌توانی بین «تمرین‌های رسمی سرور» و «تمرین‌های آموزشی فصل‌ها» فیلتر کنی.",
-      tips: ["با دکمه‌ی ذخیره (بوکمارک)، تمرین‌های مهم را برای بعد نگه دار.", "اگر تازه شروع کرده‌ای، فیلتر «آسان» را انتخاب کن.", "کلید / روی صفحه‌کلید مستقیم روی جست‌وجو می‌رود."],
-    },
-    dashboard: {
-      title: "پیشرفتت را ببین",
-      intro: "اینجا امتیاز تمرین‌های رسمی سرور، ۱۱ فصل آموزشی و کارگاه فلوچارت یک‌جا حساب می‌شوند.",
-      tips: ["نوار پیشرفت هر فصل نشان می‌دهد کجا عقب‌تری.", "روزهای پیوسته‌ات (Streak) با فعالیت روزانه افزایش پیدا می‌کند."],
-    },
-    admin: {
-      title: "پنل مدیریت Codino",
-      intro: "از اینجا سرویس AI و کامپایلر Judge0 را تنظیم کن، سؤال تولید کن، پیش‌نمایش ببین و منتشر کن.",
-      tips: ["ابتدا در تب «تنظیمات AI و کامپایلر» پروفایل مدل را ذخیره و تست کن.", "سؤال‌های جدید همیشه ابتدا پیش‌نویس‌اند تا قبل از انتشار بررسی شوند.", "با انتخاب چند سؤال، نوار عملیات گروهی فعال می‌شود."],
-    },
-    about: {
-      title: "درباره‌ی Codino",
-      intro: "ترکیب کامل درس‌نامه‌های فارسی و کارگاه زنده روی FastAPI + SQLite.",
-      tips: ["می‌توانی پرسش‌های متداول را در همین صفحه باز کنی.", "طراحی و توسعه توسط نرگس عیدانی."],
-    },
+    home: { title: "سلام! من کودی‌ام", intro: "راهنمای کوچک تو در Codino. قرار نیست از اول همه‌چیز را بدانی؛ فقط قدم اول را بردار.", tips: ["از «مسیر یادگیری» شروع کن؛ ۱۱ فصل به ترتیب روی هم ساخته شده‌اند.", "همه‌ی تمرین‌ها بر اساس سطح (آسان، متوسط و سخت) داخل فصل‌ها چیده شده‌اند."], links: [{ href: "/#/path", label: "شروع مسیر یادگیری", icon: "route" }, { href: "/#/chapter/flowchart", label: "فصل فلوچارت", icon: "flow", ghost: true }] },
+    path: { title: "مسیر را قدم‌به‌قدم برو", intro: "هر فصل روی فصل قبلی سوار می‌شود.", tips: ["روی فصل‌های ناتمام تمرکز کن.", "از تمرین‌های آسان شروع کن تا مفهوم جا بیفتد."], links: [{ href: "/#/problems", label: "بانک تمرین‌ها", icon: "grid" }] },
+    chapter: { title: "قبل از حل تمرین", intro: "درس‌نامه را کامل بخوان، مثال‌های Python و C++ را مقایسه کن و بعد سراغ تمرین‌ها برو.", tips: ["جدول‌های مقایسه را رد نکن.", "اگر با حساب مدیر وارد شده‌ای، می‌توانی هر سؤال را بررسی، ویرایش، حذف یا سؤال جدید اضافه کنی."] },
+    problems: { title: "تمرین مناسب را پیدا کن", intro: "می‌توانی بر اساس فصل، سطح دشواری یا ذخیره‌ها فیلتر کنی.", tips: ["کلید / روی صفحه‌کلید مستقیم روی جست‌وجو می‌رود.", "با دکمه‌ی ذخیره، تمرین‌های مهم را نگه دار."] },
+    dashboard: { title: "پیشرفتت را ببین", intro: "اینجا امتیاز و پیشرفت همه‌ی فصل‌ها یک‌جا حساب می‌شوند.", tips: ["نوار پیشرفت هر فصل نشان می‌دهد کجا عقب‌تری.", "روزهای پیوسته (Streak) با فعالیت روزانه بالا می‌رود."] },
+    admin: { title: "پنل مدیریت Codino", intro: "از اینجا سؤال بساز، بررسی و منتشر کن یا همه‌ی سؤالات را مدیریت کن.", tips: ["سؤال‌های منتشرشده خودکار و بدون جداسازی در فصل مربوطه قرار می‌گیرند.", "روی هر سؤال در فصل‌ها یا پنل مدیریت کلیک کنی، مستقیم قابل بررسی و تست است."] },
+    about: { title: "درباره‌ی Codino", intro: "طراحی و توسعه توسط نرگس عیدانی.", tips: ["سؤالات متداول را در همین صفحه ببین."] },
   };
 
   let guideOpen = false;
@@ -3311,23 +3860,14 @@
     const panel = $("#guide-panel", root);
     fab.addEventListener("click", () => {
       if (guideOpen) closeGuide();
-      else {
-        guideOpen = true;
-        guideOffset = 0;
-        refreshGuidePanel();
-        panel.hidden = false;
-        fab.classList.add("active");
-        fab.setAttribute("aria-expanded", "true");
-      }
+      else { guideOpen = true; guideOffset = 0; refreshGuidePanel(); panel.hidden = false; fab.classList.add("active"); fab.setAttribute("aria-expanded", "true"); }
     });
     $("#guide-close", root).addEventListener("click", closeGuide);
-    document.addEventListener("click", (e) => {
-      if (guideOpen && !panel.contains(e.target) && !fab.contains(e.target)) closeGuide();
-    });
+    document.addEventListener("click", (e) => { if (guideOpen && !panel.contains(e.target) && !fab.contains(e.target)) closeGuide(); });
   }
 
   // =========================================================================
-  // Router (supports /admin pathname AND hash routes #/...)
+  // Router (supports /admin pathname, #/inspect/:id, and all #/... routes)
   // =========================================================================
   let cleanup = null;
 
@@ -3383,12 +3923,19 @@
     const chMatch = /^\/chapter\/([^/]+)\/?$/.exec(path);
     const probMatch = /^\/problem\/([^/]+)\/?$/.exec(path);
     const flowMatch = /^\/flowchart\/([^/]+)\/?$/.exec(path);
+    const insMatch = /^\/inspect\/([^/]+)\/?$/.exec(path);
 
     if (path === "/admin" || path === "/admin/") {
       document.body.dataset.page = "admin";
       document.body.classList.remove("at-home", "workspace-mode");
       setActiveNav("admin");
       await renderAdmin();
+    } else if (insMatch) {
+      document.body.dataset.page = "inspect";
+      document.body.classList.remove("at-home");
+      document.body.classList.add("workspace-mode");
+      setActiveNav("admin");
+      cleanup = await renderAdminInspect(decodeURIComponent(insMatch[1]));
     } else if (path === "/" || path === "") {
       document.body.dataset.page = "home";
       document.body.classList.add("at-home");

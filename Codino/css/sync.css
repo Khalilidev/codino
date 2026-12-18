@@ -128,3 +128,41 @@
   .sync-case-row { grid-template-columns: 1fr; }
   .sync-case-idx { margin-top: 0; }
 }
+
+/* Inline admin controls on chapter, flowchart & problem bank pages */
+.adm-chapter-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 11px 14px; border-radius: 13px; margin: 12px 0 14px;
+  background: var(--brand-soft); border: 1px dashed color-mix(in srgb, var(--brand) 38%, var(--border));
+}
+.adm-chapter-bar span { font-size: .82rem; font-weight: 700; color: var(--brand); display: inline-flex; align-items: center; gap: 6px; }
+.adm-chapter-bar svg { width: 15px; height: 15px; }
+.adm-inline-actions {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+}
+.adm-mini-btn {
+  width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text-2); display: inline-grid; place-items: center;
+  transition: .14s;
+}
+.adm-mini-btn:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+.adm-mini-btn.danger:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.adm-mini-btn svg { width: 14px; height: 14px; }
+.flow-ex-card-wrap { position: relative; display: flex; flex-direction: column; }
+.flow-ex-card-wrap .flow-ex-card { flex: 1; }
+.flow-card-adm {
+  position: absolute; top: 10px; inset-inline-end: 10px; z-index: 4;
+  display: inline-flex; gap: 4px;
+}
+.inspect-cases-wrap {
+  margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;
+}
+.inspect-cases-wrap h4 { font-size: .84rem; margin: 0 0 8px; color: var(--text-2); }
+.inspect-case-chip {
+  display: grid; grid-template-columns: 28px 1fr 1fr auto; gap: 8px; align-items: center;
+  padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: .78rem; margin-bottom: 6px;
+}
+.inspect-case-chip code { font-size: .76rem; }
+.inspect-case-chip.ok { border-color: color-mix(in srgb, var(--success) 40%, var(--border)); background: var(--success-soft); }
+.inspect-case-chip.fail { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: var(--danger-soft); }

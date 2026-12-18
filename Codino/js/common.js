@@ -408,11 +408,60 @@
     set splitRatio(v) { writeStr("ca_split_ratio_v2", Math.min(0.6, Math.max(0.26, Number(v) || 0.42))); },
   };
 
+
+  // =========================================================================
+  // Admin Overrides for Built-in (data.js) Questions & Flowcharts
+  // =========================================================================
+  const ADMIN_OVR_KEY = "codino_admin_edu_overrides_v1";
+  const adminOverrides = {
+    get() {
+      const raw = readJson(ADMIN_OVR_KEY, null);
+      if (raw && typeof raw === "object") {
+        return {
+          deleted: Array.isArray(raw.deleted) ? raw.deleted : [],
+          hidden: Array.isArray(raw.hidden) ? raw.hidden : [],
+          edited: raw.edited && typeof raw.edited === "object" ? raw.edited : {},
+        };
+      }
+      return { deleted: [], hidden: [], edited: {} };
+    },
+    _save(data) { writeJson(ADMIN_OVR_KEY, data); },
+    isDeleted(id) { return this.get().deleted.includes(id); },
+    isHidden(id) { return this.get().hidden.includes(id); },
+    getEdit(id) { return this.get().edited[id] || null; },
+    deleteIds(ids) {
+      const d = this.get();
+      const set = new Set(d.deleted);
+      ids.forEach((id) => { set.add(id); delete d.edited[id]; });
+      d.deleted = [...set];
+      d.hidden = d.hidden.filter((id) => !set.has(id));
+      this._save(d);
+    },
+    setHidden(ids, hidden) {
+      const d = this.get();
+      const set = new Set(d.hidden);
+      ids.forEach((id) => { if (hidden) set.add(id); else set.delete(id); });
+      d.hidden = [...set];
+      this._save(d);
+    },
+    saveEdit(id, patch) {
+      const d = this.get();
+      d.edited[id] = { ...(d.edited[id] || {}), ...patch };
+      this._save(d);
+    },
+    deletedCount() { return this.get().deleted.length; },
+    restoreDeleted() {
+      const d = this.get();
+      d.deleted = [];
+      this._save(d);
+    },
+  };
+
   window.CodinoCommon = {
     $, $$, esc, fa, levels,
     readTheme, applyTheme, initTheme,
     api, toast, openModal, confirmDialog, copyText, debounce,
     formatDate, relativeTime, sleep, formatScalarList,
-    store,
+    store, adminOverrides,
   };
 })();
