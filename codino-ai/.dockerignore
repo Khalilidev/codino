@@ -8,3 +8,8 @@ __pycache__/
 data/html_files/*.html
 .git/
 .gitignore
+
+!codino-ai/app/catalog.json
+!Codino/vendor/
+!Codino/vendor/skulpt/
+!Codino/vendor/skulpt/*.js

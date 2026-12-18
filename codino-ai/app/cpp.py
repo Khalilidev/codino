@@ -8,8 +8,10 @@ from typing import Literal
 from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
-from .db import db
+from .engine import BaseModel
+from pydantic import Field
+from .db import db, setting, event
+from .vault import lock,unlock
 from .provider import validate_url
 
 class Config(BaseModel):
@@ -20,13 +22,16 @@ class Config(BaseModel):
     clear:bool=False
 
 class Submission(BaseModel):
+    lang:Literal["cpp","py"]="cpp"
     revision:int=Field(ge=1)
     code:str=Field(min_length=1,max_length=24000)
     stdin:str=Field(default='',max_length=8000)
 
 def config(q):
     rows=q("SELECT val FROM meta WHERE keyname='judge0'")
-    return Config.model_validate_json(rows[0]['val']) if rows else Config()
+    c=Config.model_validate_json(rows[0]['val']) if rows else Config()
+    c.token=unlock(c.token)
+    return c
 
 def public(c):
     return dict(base=c.base,auth=c.auth,language=c.language,has_token=bool(c.token))
@@ -48,7 +53,7 @@ def update(c):
                 c.token=old.token
             if not re.fullmatch(r'[!-~]+',c.token):
                 raise HTTPException(422,'کلید سرویس را وارد کنید. برای تغییر آدرس باید کلید را دوباره بنویسید.')
-        q("INSERT INTO meta VALUES('judge0',?) ON CONFLICT(keyname) DO UPDATE SET val=excluded.val",c.model_dump_json())
+        q("INSERT INTO meta VALUES('judge0',?) ON CONFLICT(keyname) DO UPDATE SET val=excluded.val",c.model_copy(update={'token':lock(c.token) if c.token else ''}).model_dump_json())
     return public(c)
 
 def number(x):
@@ -100,7 +105,7 @@ def execute(c,code,inputs,grading):
         validate_url(c.base,resolve=True)
         with httpx.Client(base_url=c.base+'/',headers=headers,timeout=10,trust_env=False) as client:
             deadline=time.monotonic()+135
-            for stdin,expected in inputs:
+            for index,(stdin,expected) in enumerate(inputs):
                 if time.monotonic()>deadline:
                     raise httpx.TimeoutException('timeout')
                 r=request(client,'POST','submissions?base64_encoded=true&wait=false',json={
@@ -119,36 +124,52 @@ def execute(c,code,inputs,grading):
                 else:
                     raise httpx.TimeoutException('timeout')
                 if status==6:
-                    return dict(ok=False,error='خطای کامپایل',diagnostic=decoded(r.get('compile_output')))
+                    return dict(ok=False,index=index,status='CE',error='خطای کامپایل',diagnostic=decoded(r.get('compile_output')))
                 if status!=3:
-                    return dict(ok=False,error='مهلت اجرا تمام شد.' if status==5 else 'اجرا ناموفق بود. کد و تنظیمات سرویس را بررسی کنید.',
+                    return dict(ok=False,index=index,status=classify(status,decoded(r.get('stderr'))),error='مهلت اجرا تمام شد.' if status==5 else 'اجرا ناموفق بود. کد و تنظیمات سرویس را بررسی کنید.',
                                 diagnostic='' if grading else decoded(r.get('stderr')))
                 out=decoded(r.get('stdout'))
                 if not grading:
-                    return dict(ok=True,stdout=out,diagnostic=decoded(r.get('stderr')))
-                if len(out)>=16000 or not matches(out,expected):
-                    return dict(ok=False,error='پاسخ در همهٔ آزمون‌ها درست نبود. حالت‌های مرزی و قالب چاپ را بررسی کنید.')
-            return dict(ok=True,passed=True)
+                    return dict(ok=True,status='AC',stdout=out,diagnostic=decoded(r.get('stderr')))
+                if len(out)>=16000 or not (out.strip().replace('\r','')==expected.strip().replace('\r','') if isinstance(expected,str) else matches(out,expected)):
+                    return dict(ok=False,index=index,status='WA',error='پاسخ در همهٔ آزمون‌ها درست نبود. حالت‌های مرزی و قالب چاپ را بررسی کنید.')
+            return dict(ok=True,status='AC',passed=True)
     except httpx.TimeoutException:
         raise HTTPException(504,'مهلت دریافت نتیجه از کامپایلر تمام شد.')
     except (httpx.HTTPError,OSError,ValueError,KeyError,TypeError,AttributeError):
         raise HTTPException(502,'ارتباط یا پاسخ کامپایلر معتبر نیست. نشانی و سازگاری با Judge0 را بررسی کنید.')
 
-def perform(job,owner,item,mode,c,payload):
+def perform(job,owner,item,mode,c,payload,claim=None):
     try:
         grading=mode=='submit'
         inputs=[(' '.join(map(number,t['inputs']))+'\n',t['outputs']) for t in json.loads(item['cases'])] if grading else [(payload.stdin,None)]
+        if payload.lang=='py':c.language=int(setting('CODINO_PYTHON_ID','71'))
         result=execute(c,payload.code,inputs,grading)
         with db(True) as q:
+            from .tasks import current
+            if claim and not current(q,claim):return
+            q("UPDATE task SET payload='' WHERE id=?",job)
+            if not result.get('ok'):event('compiler',result.get('status','IE'))
             if result.get('passed'):
                 from .db import is_flow
                 if not q('SELECT id FROM users WHERE id=? AND active=1',owner) or not q(
-                  'SELECT id FROM questions WHERE id=? AND revision=? AND live=1 AND category=?',
+                  'SELECT id FROM questions WHERE id=? AND revision=? AND live=1 AND category=? AND deleted=0',
                   item['id'],item['revision'],item['category']) or is_flow(q,item['category']):
                     raise HTTPException(409,'تمرین تغییر کرده است. صفحه را تازه کنید.')
                 q('INSERT INTO solved VALUES(?,?,?) ON CONFLICT DO NOTHING',owner,item['id'],int(time.time()))
             q("UPDATE jobs SET status='cpp_done',detail=? WHERE id=?",json.dumps(result),job)
     except Exception as exc:
+        event('judge',type(exc).__name__)
         msg=exc.detail if isinstance(exc,HTTPException) else 'ثبت نتیجه انجام نشد.'
         with db(True) as q:
-            q("UPDATE jobs SET status='cpp_done',detail=? WHERE id=?",json.dumps(dict(ok=False,error=msg)),job)
+            from .tasks import current
+            if claim and not current(q,claim):return
+            q("UPDATE task SET payload='' WHERE id=?",job)
+            q("UPDATE jobs SET status='cpp_done',detail=? WHERE id=?",json.dumps(dict(ok=False,status='IE',error=msg)),job)
+
+def classify(status,diagnostic):
+    if status==5:return 'TLE'
+    if status==13:return 'IE'
+    if status==4:return 'WA'
+    if any(s in diagnostic.lower() for s in ('memoryerror','bad_alloc','memory limit','out of memory')):return 'MLE'
+    return 'RE'
