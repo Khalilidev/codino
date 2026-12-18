@@ -1,3 +1,5 @@
+.codino-fix/
+.codino/
 # Python
 __pycache__/
 *.py[cod]

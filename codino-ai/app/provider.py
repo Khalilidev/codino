@@ -5,7 +5,9 @@ import httpx
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from .engine import BaseModel
+from pydantic import Field, ValidationError
+from .vault import lock,unlock
 from .db import ENV,ROOT,db,uid,flow_name
 from .engine import Question
 
@@ -29,7 +31,8 @@ def read():
         items=[dict(id='0',name='اصلی',key=env['API_KEY'],base=env.get('BASE_URL') or 'https://api.openai.com/v1',model=env.get('QUESTION_GENERATOR_MODEL') or '')]
     else:
         items=[]
-    return items,env.get('PROXY_URL') or ''
+    for item in items:item['key']=unlock(item['key'])
+    return items,unlock(env.get('PROXY_URL') or '')
 
 def public():
     items,proxy=read()
@@ -63,6 +66,7 @@ def save(settings):
         profiles=[]
         for p in settings.profiles:
             validate_url(p.base)
+            if not p.name.strip() or not p.model.strip():raise HTTPException(422,'نام یا مدل خالی است.')
             if any(ord(c)<32 or c=='$' for c in p.name+p.model):
                 raise HTTPException(422,'نام سرویس و مدل باید تک‌خطی باشند.')
             prev=old.get(p.id,{})
@@ -74,6 +78,8 @@ def save(settings):
             profiles.append(p.model_dump())
         if len({p['id'] for p in profiles})!=len(profiles):
             raise HTTPException(422,'شناسهٔ تکراری')
+        for item in profiles:item['key']=lock(item['key'])
+        proxy=lock(proxy) if proxy else ''
         first=profiles[0] if profiles else {}
         updates={'CODINO_PROFILES':json.dumps(profiles,ensure_ascii=False),'PROXY_URL':proxy,
                  'API_KEY':first.get('key',''),'BASE_URL':first.get('base',''),
@@ -110,7 +116,7 @@ def save(settings):
     return public()
 
 class Generate(BaseModel):
-    profile: str=Field(max_length=24)
+    profile: str=Field(pattern='^[a-f0-9]{1,24}$')
     query: str=Field(min_length=3,max_length=1600)
     category: str=Field(max_length=64)
     count: int=Field(ge=1,le=8)
@@ -139,6 +145,7 @@ def generated_question(row,g):
                 or len(body.strip())<8 or story.strip()==body.strip()):
             raise HTTPException(502,'مدل برای همهٔ سؤال‌ها سناریوی فارسی و صورت سؤال جداگانه نداد. دوباره تلاش کنید یا مدل را تغییر دهید.')
         data['body']=story.strip()+'\n\n'+body.strip()
+    data.pop('scenario',None)
     return Question(**data)
 
 CPP_PROMPT="""Write self-contained C++ programming exercises in Persian for the specified chapter.
@@ -150,7 +157,7 @@ State ordering, units, constraints, exact output, and rounding. Inputs are flat 
 joined with spaces on one line. Include any array length explicitly. Outputs are 1-32 numbers or short strings.
 First test public, remaining tests private. Verify answers. No solutions or markdown."""
 
-def generate(g,probe=False,tag='فلوچارت'):
+def generate(g,probe=False,tag='فلوچارت',flow=None,usage=None):
     items,proxy=read()
     p=next((x for x in items if x['id']==g.profile),None)
     if not p:
@@ -159,7 +166,7 @@ def generate(g,probe=False,tag='فلوچارت'):
         validate_url(p['base'],resolve=True)
         if proxy:
             validate_url(proxy,True)
-        messages=[dict(role='system',content='Return OK' if probe else (PROMPT if flow_name(tag) else CPP_PROMPT)+(STORY_PROMPT if g.scenario else '')),
+        messages=[dict(role='system',content='Return OK' if probe else (PROMPT if (flow_name(tag) if flow is None else flow) else CPP_PROMPT)+(STORY_PROMPT if g.scenario else '')),
                   dict(role='user',content='OK?' if probe else f'Chapter: {tag}\nCount={g.count}\n{g.query}')]
         with httpx.Client(proxy=proxy or None,timeout=httpx.Timeout(90,connect=10),trust_env=False) as client:
             with client.stream('POST',p['base'].rstrip('/')+'/chat/completions',
@@ -175,15 +182,25 @@ def generate(g,probe=False,tag='فلوچارت'):
                     raw.extend(chunk)
                     if len(raw)>1000000:
                         raise ValueError
-        content=json.loads(raw)['choices'][0]['message']['content'].strip()
+        response=json.loads(raw)
+        if usage is not None:usage.append(int((response.get('usage') or {}).get('total_tokens') or 0))
+        content=response['choices'][0]['message']['content'].strip()
         if not content:
             raise ValueError
         if probe:
+            if content.strip().upper()!='OK':raise ValueError
             return []
         rows=json.loads(content.removeprefix('```json').removeprefix('```').removesuffix('```'))['questions']
-        if len(rows)!=g.count:
-            raise ValueError
-        return [generated_question(x,g) for x in rows]
+        if not isinstance(rows,list):raise ValueError
+        valid=[]
+        for row in rows[:g.count]:
+            try:
+                item=generated_question(row,g)
+                if flow and any(isinstance(v,str) for case in item.cases for v in case.inputs):continue
+                valid.append(item)
+            except (ValueError,TypeError,HTTPException):continue
+        if not valid:raise ValueError
+        return valid
     except httpx.TimeoutException:
         raise HTTPException(504,'مهلت اتصال یا تولید پایان یافت. تعداد را کمتر و پراکسی را بررسی کنید.')
     except (httpx.HTTPError,OSError):

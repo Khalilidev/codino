@@ -4,21 +4,30 @@ import math
 import operator as op
 import re
 from typing import Literal
-from pydantic import BaseModel, Field, FiniteFloat, model_validator
+from pydantic import BaseModel as Model, ConfigDict, Field, FiniteFloat, model_validator
+
+class BaseModel(Model):
+    model_config=ConfigDict(extra="forbid",allow_inf_nan=False)
+
+def branch(s):
+    s=s.strip().lower()
+    if s in ('بله','yes','true','درست','1','۱','١'):return 'بله'
+    if s in ('خیر','نه','no','false','نادرست','0','۰','٠'):return 'خیر'
+    return s
 
 class Node(BaseModel):
     id: str = Field(pattern=r'^[\w-]{1,48}$')
     type: Literal['start','end','io','decision','process']
-    text: str = Field(max_length=200)
+    text: str = Field(max_length=220)
 
 class Edge(BaseModel):
     source: str = Field(alias='from', max_length=48)
     to: str = Field(max_length=48)
-    label: str = Field(default='', max_length=24)
+    label: str = Field(default='', max_length=30)
 
 class Diagram(BaseModel):
-    nodes: list[Node] = Field(max_length=100)
-    edges: list[Edge] = Field(max_length=200)
+    nodes: list[Node] = Field(max_length=120)
+    edges: list[Edge] = Field(max_length=240)
     inputs: list[FiniteFloat] = Field(default_factory=list,max_length=100)
     revision: int = Field(ge=1)
 
@@ -93,7 +102,7 @@ def expression(text):
     return build(tree)
 
 def instruction(n):
-    s=n.text.strip()
+    s=n.text.strip().translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩','01234567890123456789'))
     if n.type=='io':
         if m:=re.fullmatch(r'input\s+('+NAME+')',s):
             return 'read',m[1],None
@@ -121,7 +130,7 @@ class Program:
         for e in g.edges:
             if e.source not in nodes or e.to not in nodes or e.to==self.first:
                 raise ValueError('اتصال نامعتبر یا فلش ورودی به شروع.')
-            label=e.label.strip() if nodes[e.source].type=='decision' else ''
+            label=branch(e.label) if nodes[e.source].type=='decision' else ''
             if label in self.links[e.source]:
                 raise ValueError('فلش تکراری است. برای شرط یک بله و یک خیر بگذارید.')
             self.links[e.source][label]=e.to
@@ -140,6 +149,13 @@ class Program:
             todo.extend(self.links[k].values())
         if len(seen)!=len(nodes):
             raise ValueError('یک یا چند بلوک از شروع قابل دسترسی نیستند.')
+
+        reachable={k for k,n in nodes.items() if n.type=='end'}
+        while True:
+            prev=len(reachable)
+            reachable.update(k for k in nodes if reachable.intersection(self.links[k].values()))
+            if len(reachable)==prev:break
+        if reachable!=seen:raise ValueError('مسیری بدون امکان رسیدن به پایان وجود دارد.')
 
     def run(self,inputs,trace=False):
         k=self.first
@@ -194,6 +210,6 @@ class Program:
                 if isinstance(a,str) or isinstance(b,str):
                     if a!=b:
                         return False
-                elif not math.isclose(a,b,rel_tol=1e-10,abs_tol=1e-7):
+                elif not math.isclose(a,b,rel_tol=1e-9,abs_tol=1e-6):
                     return False
         return True

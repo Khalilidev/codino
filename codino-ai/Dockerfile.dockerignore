@@ -15,3 +15,9 @@
 !codino-ai/app/
 !codino-ai/app/*.py
 !codino-ai/app/seed.json
+
+!codino-ai/app/catalog.json
+!codino-ai/app/contract.cjs
+!Codino/vendor/
+!Codino/vendor/skulpt/
+!Codino/vendor/skulpt/*.js

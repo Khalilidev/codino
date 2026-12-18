@@ -65,11 +65,17 @@ def check_category(q,c):
 
 def add(q,item,origin):
     check_category(q,item.category)
+    key=uid()
     q('INSERT INTO questions(id,title,body,level,category,cases,created,origin) VALUES(?,?,?,?,?,?,?,?)',
-      uid(),item.title,item.body,item.level,item.category,json.dumps(item.model_dump()['cases']),int(time.time()),origin)
+      key,item.title,item.body,item.level,item.category,json.dumps(item.model_dump()['cases']),int(time.time()),origin)
+    return key
 
 def init():
     DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
+    for path in DATA.glob('events-????-??-??.log'):
+        try:
+            if path.stat().st_mtime<time.time()-30*86400:path.unlink()
+        except OSError:pass
     conn=sqlite3.connect(DATA/'codino.db',timeout=10)
     try:
         conn.execute('PRAGMA journal_mode=WAL')
@@ -87,6 +93,7 @@ def init():
                 add(q,Question(**item),'seed')
         elif version[0]['val']!='1':
             raise RuntimeError('Unsupported database schema')
+        upgrade(q)
         admins=q('SELECT secret FROM users WHERE admin=1 AND username=? AND active=1',ADMIN)
         if not admins:
             raise RuntimeError('Run python -m app.setup_admin first')
@@ -119,4 +126,41 @@ def category_name(q,id):
     return rows[0]['name']
 
 def is_flow(q,id):
-    return flow_name(category_name(q,id))
+    check_category(q,id)
+    return q('SELECT mode FROM categories WHERE id=?',id)[0]['mode']=='flow'
+
+def event(action,kind):
+    import logging
+    logging.getLogger('uvicorn.error').warning('codino action=%s status=%s',action,kind)
+    try:
+        stamp=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+        path=DATA/('events-'+stamp[:10]+'.log')
+        if DATA.exists() and not path.is_symlink() and (not path.exists() or path.stat().st_size<4194304):
+            with path.open('a',encoding='utf8') as f:
+                f.write(json.dumps(dict(time=stamp,action=action,status=kind))+'\n')
+    except OSError:pass
+
+def upgrade(q):
+    if not any(x['name']=='mode' for x in q('PRAGMA table_info(categories)')):
+        q("ALTER TABLE categories ADD COLUMN mode TEXT DEFAULT 'cpp'")
+        for c in q('SELECT * FROM categories'):
+            if flow_name(c['name']):q("UPDATE categories SET mode='flow' WHERE id=?",c['id'])
+        q('ALTER TABLE questions ADD COLUMN deleted INTEGER DEFAULT 0')
+        q('ALTER TABLE questions ADD COLUMN version INTEGER DEFAULT 1')
+    for sql in """
+    CREATE TABLE IF NOT EXISTS catalog(id TEXT PRIMARY KEY, payload TEXT, patch TEXT DEFAULT '{}', hidden INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0, version INTEGER DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS history(id TEXT,version INTEGER,stamp INTEGER,snapshot TEXT,PRIMARY KEY(id,version));
+    CREATE TABLE IF NOT EXISTS progress(owner TEXT REFERENCES users(id) ON DELETE CASCADE, key TEXT,value TEXT,PRIMARY KEY(owner,key));
+    CREATE TABLE IF NOT EXISTS task(id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, fingerprint TEXT, payload TEXT, tries INTEGER DEFAULT 0,tokens INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS task_fp ON task(fingerprint);
+    CREATE TABLE IF NOT EXISTS receipts(owner TEXT REFERENCES users(id) ON DELETE CASCADE,key TEXT,stamp INTEGER,result TEXT,PRIMARY KEY(owner,key))
+    """.split(';'):
+        if sql.strip():q(sql)
+    if not q('SELECT id FROM catalog LIMIT 1'):
+        for x in json.loads(Path(__file__).with_name('catalog.json').read_text('utf8')):
+            q('INSERT INTO catalog(id,payload) VALUES(?,?)',x['id'],json.dumps(x,ensure_ascii=False))
+    q('DELETE FROM sessions WHERE expires<=?',int(time.time()))
+
+def archive(q,table,row):
+    q('INSERT INTO history VALUES(?,?,?,?)',row['id'],row['version'],int(time.time()),json.dumps(row,ensure_ascii=False))
+    q('UPDATE '+table+' SET version=version+1 WHERE id=?',row['id'])

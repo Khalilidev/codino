@@ -79,12 +79,17 @@
     if (!res.ok) {
       const msg = (data && (typeof data.detail === "string" ? data.detail : data.error))
         || `خطای سرور (${res.status})`;
+      if(res.status===401&&!path.startsWith("/api/auth/")&&store.session){
+        store.connect(null,{});
+        location.reload();
+      }
       const err = new Error(msg);
       err.status = res.status;
       err.data = data;
       throw err;
     }
-    return data ?? {};
+    if(!data)throw new Error("پاسخ API نامعتبر است. تنظیمات سرور را بررسی کنید.");
+    return data;
   }
 
   function toast(title, message = "", kind = "info", duration = 4200) {
@@ -260,7 +265,14 @@
       this.scopeKey = username ? `u_${username}` : "guest";
     },
     _key() { return `codino_local_v2_${this.scopeKey}`; },
+    pending:Promise.resolve(),
+    connect(user,progress){
+      this.setScope(user?.username || "");
+      this.session=user&&!user.admin?{owner:user.id,version:progress.version||0}:null;
+      this.memory=this.session?{bookmarks:[],activity:[],submissions:[],lastPosition:null,...progress,flowDrafts:readJson(this._key()+"_drafts",{})}:null;
+    },
     _read() {
+      if(this.memory)return structuredClone(this.memory);
       const d = readJson(this._key(), null);
       if (d && typeof d === "object") {
         d.eduSolved ||= {};
@@ -288,7 +300,17 @@
         lastPosition: readJson("ca_last_position", null),
       };
     },
-    _write(data) { writeJson(this._key(), data); },
+    _write(data) {
+      const session=this.session;
+      if(!session){writeJson(this._key(),data);return;}
+      this.memory=data;
+      const {bookmarks,activity,submissions,lastPosition}=data;
+      this.pending=this.pending.then(async()=>{
+        if(this.session!==session)return;
+        const r=await api("/api/progress",{method:"POST",body:{bookmarks,activity,submissions,lastPosition,...session}});
+        session.version=r.version;
+      }).catch(e=>toast("ذخیره نشد",e.message,"error"));
+    },
     getData() { return this._read(); },
 
     isEduSolved(id) { return Boolean(this._read().eduSolved[id]); },
@@ -334,6 +356,7 @@
     setFlowDraft(id, graph) {
       const d = this._read();
       d.flowDrafts[id] = graph;
+      if(this.memory){this.memory=d;writeJson(this._key()+"_drafts",d.flowDrafts);return;}
       this._write(d);
     },
     recordFlowAttempt(exId, title, graph, result) {
@@ -371,13 +394,13 @@
     getDraft(problemId, lang) { return readStr(`ca_draft_${this.scopeKey}_${problemId}_${lang}`, ""); },
     setDraft(problemId, lang, code) { writeStr(`ca_draft_${this.scopeKey}_${problemId}_${lang}`, code); },
 
-    getLastPosition() { return this._read().lastPosition || readJson("ca_last_position", null); },
+    getLastPosition() { return this._read().lastPosition || null; },
     setLastPosition(problemId, chapterId, title = "") {
       const pos = { problem_id: problemId || null, chapter_id: chapterId || null, title: title || "", at: Date.now() };
       const d = this._read();
       d.lastPosition = pos;
       this._write(d);
-      writeJson("ca_last_position", pos);
+      if(!this.session)writeJson("ca_last_position", pos);
     },
 
     computeStreak() {
@@ -412,49 +435,27 @@
   // =========================================================================
   // Admin Overrides for Built-in (data.js) Questions & Flowcharts
   // =========================================================================
-  const ADMIN_OVR_KEY = "codino_admin_edu_overrides_v1";
   const adminOverrides = {
-    get() {
-      const raw = readJson(ADMIN_OVR_KEY, null);
-      if (raw && typeof raw === "object") {
-        return {
-          deleted: Array.isArray(raw.deleted) ? raw.deleted : [],
-          hidden: Array.isArray(raw.hidden) ? raw.hidden : [],
-          edited: raw.edited && typeof raw.edited === "object" ? raw.edited : {},
-        };
+    data:{deleted:[], hidden:[], edited:{}},
+    get(){return this.data;},
+    isDeleted(id){return this.data.deleted.includes(id);},
+    isHidden(id){return this.data.hidden.includes(id);},
+    getEdit(id){return this.data.edited[id] || null;},
+    deletedCount(){return this.data.deleted.length;},
+    async change(action,ids,patch){
+      await api("/api/admin/catalog",{method:"POST",body:{action,ids,patch}});
+      if(action==="edit")this.data.edited[ids[0]]=patch;
+      else {
+        const list=action==="delete"||action==="restore"?"deleted":"hidden";
+        const values=new Set(this.data[list]);
+        ids.forEach(id=>action==="delete"||action==="hide"?values.add(id):values.delete(id));
+        this.data[list]=[...values];
       }
-      return { deleted: [], hidden: [], edited: {} };
     },
-    _save(data) { writeJson(ADMIN_OVR_KEY, data); },
-    isDeleted(id) { return this.get().deleted.includes(id); },
-    isHidden(id) { return this.get().hidden.includes(id); },
-    getEdit(id) { return this.get().edited[id] || null; },
-    deleteIds(ids) {
-      const d = this.get();
-      const set = new Set(d.deleted);
-      ids.forEach((id) => { set.add(id); delete d.edited[id]; });
-      d.deleted = [...set];
-      d.hidden = d.hidden.filter((id) => !set.has(id));
-      this._save(d);
-    },
-    setHidden(ids, hidden) {
-      const d = this.get();
-      const set = new Set(d.hidden);
-      ids.forEach((id) => { if (hidden) set.add(id); else set.delete(id); });
-      d.hidden = [...set];
-      this._save(d);
-    },
-    saveEdit(id, patch) {
-      const d = this.get();
-      d.edited[id] = { ...(d.edited[id] || {}), ...patch };
-      this._save(d);
-    },
-    deletedCount() { return this.get().deleted.length; },
-    restoreDeleted() {
-      const d = this.get();
-      d.deleted = [];
-      this._save(d);
-    },
+    setHidden(ids,on){return this.change(on?"hide":"publish",ids);},
+    saveEdit(id,patch){return this.change("edit",[id],patch);},
+    deleteIds(ids){return this.change("delete",ids);},
+    restoreDeleted(){return this.change("restore",this.data.deleted);}
   };
 
   window.CodinoCommon = {

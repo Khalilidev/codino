@@ -853,6 +853,12 @@
     return { ok: true, message: "" };
   }
 
+  function normalizeBranch(label){
+    const v=String(label||"").trim().toLowerCase();
+    if(["بله","yes","true","1","درست","۱","١"].includes(v))return "بله";
+    if(["خیر","نه","no","false","0","نادرست","۰","٠"].includes(v))return "خیر";
+    return v;
+  }
   function evaluateFlowchart(graph, spec, points = 20) {
     const clean = sanitizeGraph(graph);
     const { nodes, out, inc } = buildAdjacency(clean);
@@ -1097,7 +1103,7 @@
   }
 
   function compileScalarNode(node) {
-    const s = String(node.text || "").trim();
+    const s = String(node.text || "").trim().replace(/[۰-۹٠-٩]/g,c=>String(c.charCodeAt(0)&15));
     if (node.type === "io") {
       const rm = /^input\s+([a-zA-Z][a-zA-Z0-9_]{0,23})$/.exec(s);
       if (rm) return { action: "read", name: rm[1], fn: null };
@@ -1116,7 +1122,7 @@
   }
 
   function runScalarFlowchart(graph, inputs = []) {
-    const clean = sanitizeGraph(graph, 100, 200);
+    const clean = sanitizeGraph(graph, 120, 240);
     const nodes = new Map(clean.nodes.map((n) => [n.id, n]));
     const starts = clean.nodes.filter((n) => n.type === "start");
     const hasEnd = clean.nodes.some((n) => n.type === "end");
@@ -1129,7 +1135,7 @@
       if (!nodes.has(e.from) || !nodes.has(e.to) || e.to === first) {
         throw new Error("اتصال نامعتبر یا فلش ورودی به شروع.");
       }
-      const lbl = nodes.get(e.from).type === "decision" ? String(e.label || "").trim() : "";
+      const lbl = nodes.get(e.from).type === "decision" ? normalizeBranch(e.label) : "";
       if (links.get(e.from).has(lbl)) {
         throw new Error("فلش تکراری است. برای شرط یک بله و یک خیر بگذارید.");
       }
@@ -1161,6 +1167,10 @@
       throw new Error("یک یا چند بلوک از شروع قابل دسترسی نیستند.");
     }
 
+    const canExit=new Set(clean.nodes.filter(n=>n.type==="end").map(n=>n.id));
+    for(let i=0;i<nodes.size;i++)for(const [key,m] of links)
+      if([...m.values()].some(k=>canExit.has(k)))canExit.add(key);
+    if(canExit.size!==nodes.size)throw new Error("مسیری بدون امکان رسیدن به پایان وجود دارد.");
     let cur = first;
     const env = {};
     const outputs = [];
@@ -1207,7 +1217,7 @@
       } else {
         const na = Number(a), nb = Number(b);
         if (!Number.isFinite(na) || !Number.isFinite(nb)) return false;
-        if (Math.abs(na - nb) > Math.max(1e-7, 1e-10 * Math.max(Math.abs(na), Math.abs(nb)))) return false;
+        if (Math.abs(na - nb) > Math.max(1e-6, 1e-9 * Math.max(Math.abs(na), Math.abs(nb)))) return false;
       }
     }
     return true;

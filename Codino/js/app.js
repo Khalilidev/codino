@@ -297,7 +297,14 @@
 
   async function refreshState() {
     try {
+      await store.pending;
       const res = await api("/api/state");
+      if(!res.catalog)throw new Error("نسخه سرور سازگار نیست.");
+      Object.assign(snapshot,res.catalog);
+      RAW_EDU_PROBLEMS.splice(0,RAW_EDU_PROBLEMS.length,...res.catalog.problems);
+      RAW_EDU_FLOWS.splice(0,RAW_EDU_FLOWS.length,...res.catalog.flows);
+      adminOverrides.data=res.overrides;
+      store.connect(res.user,res.progress);
       appState.user = res.user || null;
       appState.items = Array.isArray(res.items) ? res.items : [];
       appState.solved = new Set(Array.isArray(res.solved) ? res.solved : []);
@@ -312,9 +319,15 @@
           adminUi.data = adm;
         } catch { /* ignore */ }
       } else {
-        adminUi.data = null;
+        Object.assign(adminUi,{data:null,settings:null,compiler:null});
+        adminUi.selectedIds.clear();
       }
     } catch (err) {
+      Object.assign(appState,{user:null,items:[],cats:[],solved:new Set(),loaded:false});
+      Object.assign(adminUi,{data:null,settings:null,compiler:null});
+      store.connect(null,{});
+      RAW_EDU_PROBLEMS.length=RAW_EDU_FLOWS.length=0;
+      toast("ارتباط با سرور",err.message,"error");
       appState.error = err.message;
       store.setScope("");
     }
@@ -450,7 +463,7 @@
         await api("/api/admin/bulk", { method: "POST", body: { ids: [item.id], action: "delete", category: "" } });
         await refreshState();
       } else {
-        adminOverrides.deleteIds([item.id]);
+        await adminOverrides.deleteIds([item.id]);
       }
       toast("سؤال حذف شد", `«${item.title}» با موفقیت حذف شد.`, "success", 2600);
       if (onDone) onDone();
@@ -505,7 +518,7 @@
       </form>`, { wide: true });
 
     $("#ee-cancel", m.el).addEventListener("click", m.close);
-    $("#edu-edit-form", m.el).addEventListener("submit", (ev) => {
+    $("#edu-edit-form", m.el).addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.currentTarget);
       const title = String(fd.get("title") || "").trim();
@@ -513,7 +526,7 @@
       const points = Math.max(5, Math.min(200, Number(fd.get("points")) || 20));
       const statement = String(fd.get("statement") || "").trim();
       if (title.length < 2) { toast("عنوان کوتاه است", "", "warn"); return; }
-      adminOverrides.saveEdit(item.id, { title, difficulty, points, statement });
+      try {await adminOverrides.saveEdit(item.id, { title, difficulty, points, statement });} catch(e){toast("خطا",e.message,"error");return;}
       m.close();
       toast("تغییرات ذخیره شد", "", "success", 2400);
       if (onSaved) onSaved();
@@ -650,7 +663,7 @@
         chip.setAttribute("aria-expanded", String(open));
       });
       $("#logout-btn", slot).addEventListener("click", async () => {
-        try { await api("/api/logout", { method: "POST", body: {} }); } catch { /* ignore */ }
+        try { await store.pending; await api("/api/logout", { method: "POST", body: {} }); } catch(e) { toast("خروج ناموفق",e.message,"error");return; }
         await refreshState();
         toast("خارج شدید", "نشست کاربری بسته شد.", "info", 2600);
         route();
@@ -967,7 +980,8 @@
   }
 
   function renderChapter(id) {
-    const detail = snapshot.chapterDetails?.[id];
+    const custom=appState.cats.find(c=>c.id===id);
+    const detail = snapshot.chapterDetails?.[id] || (custom?{chapter:{id,title:custom.name,order:custom.position+1,description:""},sections:[],examples:[]}:null);
     if (!detail) {
       view.innerHTML = `<div class="shell"><div class="empty" style="margin-top:40px">${ico("warning")}<h3>فصل پیدا نشد</h3><p>این فصل در مسیر آموزشی موجود نیست.</p><div class="row" style="justify-content:center;margin-top:14px"><a class="btn btn-primary" href="/#/path">بازگشت به مسیر</a></div></div></div>`;
       return;
@@ -1312,7 +1326,7 @@
     const cat = cats.find((c) => c.id === q.category);
     const chId = serverCatToChapterId(q.category, cat?.name || "");
     const chTitle = EDU_CH_MAP.get(chId)?.title || cat?.name || q.category;
-    const isFlow = cat?.mode === "flow" || /فلوچارت|flowchart/i.test(cat?.name || "");
+    const isFlow = cat?.mode === "flow";
     const cases = Array.isArray(q.cases) ? q.cases : [];
     const sampleInputs = formatScalarList(cases[0]?.inputs || []);
     const sampleOutputs = formatScalarList(cases[0]?.outputs || []);
@@ -1695,6 +1709,8 @@
     runtime_error: { label: "خطای زمان اجرا", cls: "fail" },
     time_limit: { label: "محدودیت زمان", cls: "fail" },
     compile_error: { label: "خطای کامپایل", cls: "fail" },
+    memory_limit:{label:"محدودیت حافظه",cls:"fail"},
+    internal_error:{label:"خطای سرویس",cls:"fail"},
     skipped: { label: "اجرا نشد", cls: "" },
   };
 
@@ -1743,7 +1759,7 @@
               ${diffBadge(prob.difficulty)}
               <span>${ico("star")} ${fa(prob.points)} امتیاز</span>
               <span>${ico("clock")} ${fa(prob.time_limit || 2)} ثانیه</span>
-              <span>${ico("shield")} ${fa(prob.test_count || (snapshot.judgeTests?.[prob.id]?.length || 0))} تست</span>
+              <span>${ico("shield")} ${fa(prob.test_count || (snapshot.counts?.[prob.id] || 0))} تست</span>
             </div>
           </div>
           <div class="ws-tools">
@@ -2052,13 +2068,20 @@
 
     async function doSubmit() {
       if (busy) return;
-      const tests = snapshot.judgeTests?.[prob.id] || [];
+      if(!isStudent()){toast("ورود لازم است","برای ثبت نمره با حساب دانشجو وارد شوید.","warn");return;}
       setBusy(true, "در حال داوری…");
       verdictBar.hidden = true;
       switchCtab("output");
       consoleBody.innerHTML = '<div class="console-empty">در حال ارزیابی روی همه‌ی تست‌ها…</div>';
       try {
-        const res = await judgeLocal(prob, lang, editor.getValue(), tests);
+        const {job}=await api("/api/learning/"+encodeURIComponent(prob.id)+"/submit",{method:"POST",body:{code:editor.getValue(),lang,revision:prob.version}});
+        let res;
+        for(let i=0;i<300;i++){
+          await sleep(850);
+          res=await api("/api/cpp-result/"+encodeURIComponent(job));
+          if(!res.pending)break;
+        }
+        if(!res?.verdict)throw new Error(res?.error||"زمان انتظار پایان یافت.");
         lastResult = { type: "submit", ...res };
         store.recordSubmission({ problem_id: prob.id, title: prob.title, language: lang, verdict: res.verdict, passed: res.passed, total: res.total, time_ms: res.time_ms });
         if (res.verdict === "accepted") {
@@ -2355,11 +2378,18 @@
     $("#flow-zoom-out", view).addEventListener("click", () => canvas.zoomBy(0.85));
     $("#flow-save", view).addEventListener("click", () => saveDraftNow(true));
 
-    $("#flow-submit", view).addEventListener("click", () => {
+    $("#flow-submit", view).addEventListener("click", async (event) => {
       const g = canvas.getData();
       if (g.nodes.length < 2) { toast("فلوچارت ناقص است", "دست‌کم یک شروع و یک پایان لازم است.", "warn"); return; }
       saveDraftNow(false);
-      const res = evaluateFlowchart(g, ex.spec, ex.points || 20);
+      let res;
+      const button=event.currentTarget;
+      button.disabled=true;
+      try{
+        res=isStudent()?await api("/api/learning/"+encodeURIComponent(ex.id)+"/flow",{method:"POST",body:{
+          revision:ex.version,nodes:g.nodes.map(({id,type,text})=>({id,type,text})),edges:g.edges.map(({from,to,label})=>({from,to,label}))
+        }}):evaluateFlowchart(g, ex.spec, ex.points || 20);
+      }catch(e){toast("خطا",e.message,"error");return;}finally{button.disabled=false;}
       const rec = store.recordFlowAttempt(ex.id, ex.title, g, res);
       attempts.unshift(rec.attempt);
       $("#flow-att-cnt", view).textContent = fa(attempts.length);
@@ -2789,6 +2819,7 @@
     const trimmed = tok.trim();
     if (!trimmed) return null;
     if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+      if(trimmed.startsWith('"'))return JSON.parse(trimmed);
       return trimmed.slice(1, -1);
     }
     const normalized = trimmed
@@ -2815,7 +2846,7 @@
 
   function formatScalarListForEdit(arr) {
     if (!Array.isArray(arr)) return "";
-    return arr.map((v) => (typeof v === "string" && (/\s/.test(v) || /^[+-]?\d/.test(v)) ? JSON.stringify(v) : String(v))).join(" ");
+    return arr.map(x=>typeof x==="string"&&(!x||/[\s,،"'\\[\]]/.test(x)||/^[+\-.0-9۰-۹٠-٩]/.test(x))?JSON.stringify(x):String(x)).join(" ");
   }
 
   function renderAdminLogin() {
@@ -2922,7 +2953,7 @@
       category: chapterToServerCatId(pr.chapter),
       difficulty: pr.difficulty || "easy",
       live: !pr._hidden,
-      casesCount: snapshot.judgeTests?.[pr.id]?.length || 0,
+      casesCount: snapshot.counts?.[pr.id] || 0,
       created: 0,
       points: pr.points || 10,
       raw: pr,
@@ -2993,9 +3024,9 @@
       </div>`;
 
     $$("[data-atab]", view).forEach((btn) => btn.addEventListener("click", () => { adminUi.tab = btn.dataset.atab; paintAdminShell(); }));
-    $("#adm-refresh", view).addEventListener("click", async () => { await renderAdmin(); toast("به‌روزرسانی شد", "", "success", 1800); });
+    $("#adm-refresh", view).addEventListener("click", async () => { await refreshState(); await renderAdmin(); toast("به‌روزرسانی شد", "", "success", 1800); });
     $("#adm-logout", view).addEventListener("click", async () => {
-      try { await api("/api/logout", { method: "POST", body: {} }); } catch { /* ignore */ }
+      try { await store.pending; await api("/api/logout", { method: "POST", body: {} }); } catch(e) { toast("خروج ناموفق",e.message,"error");return; }
       await refreshState().catch(() => {});
       renderAdminLogin();
     });
@@ -3106,7 +3137,7 @@
 
       if (query.length < 3) { toast("توضیح کوتاه است", "حداقل ۳ کاراکتر وارد کنید.", "warn"); return; }
 
-      const prevIds = new Set((adminUi.data?.items || []).map((x) => x.id));
+      
       submitBtn.classList.add("is-loading"); submitBtn.disabled = true;
       statusEl.textContent = ""; doneWrap.hidden = true; progWrap.hidden = false;
       progTxt.textContent = "در حال ثبت درخواست در صف سرور…";
@@ -3118,12 +3149,12 @@
       }, 1000);
 
       try {
-        const { job } = await api("/api/admin/ai/generate", {
+        const { job, cached } = await api("/api/admin/ai/generate", {
           method: "POST",
           body: { profile, category, query, count, scenario },
         });
         let finalJob = null;
-        for (let i = 0; i < 160; i += 1) {
+        for (let i = 0; i < 300; i += 1) {
           await sleep(1500);
           const st = await api(`/api/admin/jobs/${encodeURIComponent(job)}`);
           if (st.status !== "pending") { finalJob = st; break; }
@@ -3133,9 +3164,11 @@
         if (finalJob.status === "failed") throw new Error(finalJob.detail || "تولید سؤال ناموفق بود.");
 
         await loadAdminData();
-        const createdIds = (adminUi.data.items || []).filter((x) => !prevIds.has(x.id)).map((x) => x.id);
+        const createdIds=finalJob.question_ids;
+        if(!createdIds?.length)throw new Error("شناسه سؤال دریافت نشد.");
+        if(createdIds.length<count)toast("تولید ناقص",fa(createdIds.length)+" سؤال معتبر ذخیره شد.","warn");
         let publishedNow = false;
-        if (autoPublish && createdIds.length) {
+        if (autoPublish && createdIds.length && !cached) {
           progTxt.textContent = "در حال انتشار سؤال‌های جدید در فصل…";
           await api("/api/admin/bulk", { method: "POST", body: { ids: createdIds, action: "publish", category } });
           await loadAdminData();
@@ -3144,6 +3177,10 @@
         }
         progWrap.hidden = true;
 
+        if(cached){
+          statusEl.textContent="درخواست تکراری بود. نتیجهٔ قبلی در فهرست سؤال‌هاست.";
+          return;
+        }
         const targetCh = serverCatToChapterId(category, getServerCatName(category));
         statusEl.className = "ai-gen-status ok";
         statusEl.textContent = publishedNow
@@ -3249,7 +3286,7 @@
 
     $("#aq-restore-defaults", host)?.addEventListener("click", async () => {
       if (!await confirmDialog({ title: "بازیابی سؤالات پیش‌فرض", message: "همه‌ی سؤالات پیش‌فرض حذف‌شده دوباره برگردانده شوند؟", confirmText: "بازیابی" })) return;
-      adminOverrides.restoreDeleted();
+      try {await adminOverrides.restoreDeleted();await refreshState();} catch(e){toast("خطا",e.message,"error");return;}
       paintAdminShell();
       toast("بازیابی شد", "", "success", 2400);
     });
@@ -3340,7 +3377,7 @@
             await loadAdminData();
             await refreshState().catch(() => {});
           } else {
-            adminOverrides.setHidden([it.id], it.live);
+            await adminOverrides.setHidden([it.id], it.live);
           }
           paintAdminShell();
           toast(it.live ? "سؤال مخفی شد" : "سؤال منتشر شد", "", "success", 2200);
@@ -3381,9 +3418,9 @@
           await refreshState().catch(() => {});
         }
         if (eduIds.length) {
-          if (action === "delete") adminOverrides.deleteIds(eduIds);
-          else if (action === "hide") adminOverrides.setHidden(eduIds, true);
-          else if (action === "publish") adminOverrides.setHidden(eduIds, false);
+          if (action === "delete") await adminOverrides.deleteIds(eduIds);
+          else if (action === "hide") await adminOverrides.setHidden(eduIds, true);
+          else if (action === "publish") await adminOverrides.setHidden(eduIds, false);
         }
         adminUi.selectedIds.clear();
         paintAdminShell();
@@ -3490,22 +3527,24 @@
         });
       } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
 
-      const prevIds = new Set((adminUi.data?.items || []).map((x) => x.id));
+      
       saveBtn.classList.add("is-loading"); saveBtn.disabled = true;
       try {
-        await api(`/api/admin/question/${encodeURIComponent(id)}`, {
+        const saved=await api(`/api/admin/question/${encodeURIComponent(id)}`, {
+          headers:isNew?{}:{"If-Match":String(item.version)},
           method: "POST",
           body: { title: String(fd.get("title") || "").trim(), body: String(fd.get("body") || "").trim(), level: String(fd.get("level") || "easy"), category, cases },
         });
         await loadAdminData();
         if (publishNow) {
-          let targetId = isNew
-            ? (adminUi.data.items || []).find((x) => !prevIds.has(x.id))?.id
-            : id;
+          const targetId=saved.id;
           if (targetId) {
             await api("/api/admin/bulk", { method: "POST", body: { ids: [targetId], action: "publish", category } });
             await loadAdminData();
           }
+        } else if(item.live){
+          await api("/api/admin/bulk",{method:"POST",body:{ids:[saved.id],action:"hide"}});
+          await loadAdminData();
         }
         await refreshState();
         m.close();
@@ -4023,6 +4062,14 @@
         const srch = $("#p-search") || $("#aq-search");
         if (srch) { e.preventDefault(); srch.focus(); }
       }
+    });
+    window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+    document.addEventListener("visibilitychange",async()=>{
+      if(document.hidden)return;
+      try{
+        const r=await api("/api/state?session_only=true");
+        if((r.user?.id||null)!==(appState.user?.id||null))location.reload();
+      }catch{}
     });
     window.addEventListener("hashchange", route);
     window.addEventListener("popstate", route);

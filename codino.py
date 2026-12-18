@@ -30,10 +30,11 @@ def configure(site,api=None):
            {'source':'/studio/:id','destination':'/studio.html'}]
     if api:
         rules.insert(0,{'source':'/api/:path*','destination':'https://'+host+'/api/:path*'})
-    headers=[{'source':'/(.*)','headers':[
+    headers=[{'source':'/((?!js/python-worker.js).*)','headers':[
         {'key':'X-Content-Type-Options','value':'nosniff'},
         {'key':'Referrer-Policy','value':'same-origin'},
         {'key':'Content-Security-Policy','value':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"}]},
+        {'source':'/js/python-worker.js','headers':[{'key':'Content-Security-Policy','value':"default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'none'"}]},
         {'source':'/api/:path*','headers':[{'key':'Cache-Control','value':'private, no-store'}]}]
     config={'$schema':'https://openapi.vercel.sh/vercel.json','outputDirectory':'Codino','rewrites':rules,'headers':headers}
     write(ROOT/'vercel.json',json.dumps(config,indent=2)+'\n')

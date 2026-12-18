@@ -2,6 +2,11 @@
 (function () {
   "use strict";
 
+  function sameOutput(text,expected){
+    const a=String(text).trim().split(/\s+/);
+    const b=expected.flatMap(x=>typeof x==="string"?x.trim().split(/\s+/):[x]);
+    return a.length===b.length&&b.every((x,i)=>typeof x==="string"?x===a[i]:Number.isFinite(Number(a[i]))&&Math.abs(Number(a[i])-x)<=Math.max(1e-6,1e-9*Math.max(Math.abs(x),Math.abs(Number(a[i])))));
+  }
   const { $, esc, fa, initTheme, api, toast, copyText, sleep, formatScalarList, store } = window.CodinoCommon;
   const { NODE_SPECS, shapePreviewSvg, FlowchartCanvas } = window.CodinoFlow;
   const view = $("#studio-view");
@@ -449,7 +454,7 @@ int main() {
           const sameInput = normalizeDigits(stdinEl.value).trim() === normalizeDigits(sampleInputs).trim();
           const expectedStr = (ex.sample?.outputs || []).map(String).join("\n").trim();
           const actualStr = outs.map(String).join("\n").trim();
-          if (sameInput && expectedStr && actualStr === expectedStr) {
+          if (sameInput && expectedStr && sameOutput(actualStr,ex.sample.outputs)) {
             runBadge.textContent = "✓ منطبق با نمونه";
             showVerdict("ok", "اجرای آزمایشی موفق بود و خروجی با نمونه مطابقت دارد. حالا می‌توانید «ارسال و داوری نهایی» را بزنید.");
           } else {
@@ -635,7 +640,7 @@ int main() {
     }
 
     async function pollCppJob(jobId) {
-      for (let i = 0; i < 160; i += 1) {
+      for (let i = 0; i < 300; i += 1) {
         await sleep(750);
         const res = await api(`/api/cpp-result/${encodeURIComponent(jobId)}`);
         if (!res.pending) return res;
@@ -673,7 +678,7 @@ int main() {
               const out = res.stdout || "";
               const diag = res.diagnostic ? `\n--- stderr ---\n${res.diagnostic}` : "";
               outEl.innerHTML = window.CodinoCode.highlightData((out || "(برنامه چیزی چاپ نکرد)") + diag);
-              const matchSample = stdinEl.value.trim() === sampleInput.trim() && sampleOutput && out.trim() === sampleOutput.trim();
+              const matchSample = stdinEl.value.trim() === sampleInput.trim() && sampleOutput && sameOutput(out,ex.sample.outputs);
               verdictMini.textContent = matchSample ? "✓ منطبق با نمونه" : "اجرا شد";
               showBanner(matchSample ? "ok" : "info", matchSample ? "خروجی با نمونه مطابقت دارد." : "اجرا روی سرور با موفقیت انجام شد.");
             } else {
@@ -697,7 +702,7 @@ int main() {
             const actual = String(result.stdout || "").replace(/\r\n/g, "\n").trim();
             outEl.innerHTML = result.stdout ? window.CodinoCode.highlightData(result.stdout) : esc("(برنامه چیزی چاپ نکرد)");
             const sameInput = stdinEl.value.trim() === sampleInput.trim();
-            const matched = sameInput && sampleOutput && actual === sampleOutput.trim();
+            const matched = sameInput && sampleOutput && sameOutput(actual,ex.sample.outputs);
             verdictMini.textContent = matched ? "✓ منطبق با نمونه" : "اجرا شد";
             showBanner(matched ? "ok" : "info", matched ? "خروجی محلی با نمونه مطابقت دارد." : "کد به صورت محلی اجرا شد.");
           } else {
