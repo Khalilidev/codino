@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from .engine import BaseModel
 from pydantic import Field, ValidationError
 from .vault import lock,unlock
-from .db import ENV,ROOT,db,uid,flow_name
+from .db import ENV,ROOT,REMOTE,db,uid,flow_name
 from .engine import Question
 
 class Profile(BaseModel):
@@ -23,8 +23,23 @@ class Settings(BaseModel):
     proxy: str = Field(default='',max_length=512)
     clear_proxy: bool=False
 
-def read():
-    env=dotenv_values(ENV,interpolate=False)
+FALLBACK=('API_KEY','BASE_URL','QUESTION_GENERATOR_MODEL','PROXY_URL')
+
+def stored(q):
+    rows=q("SELECT val FROM meta WHERE keyname='ai'")
+    return json.loads(rows[0]['val']) if rows else {}
+
+def read(q=None):
+    if REMOTE:
+        if q is None:
+            with db() as q2:
+                env=stored(q2)
+        else:
+            env=stored(q)
+        if 'CODINO_PROFILES' not in env:
+            env={**{k:os.environ[k] for k in FALLBACK if os.environ.get(k)},**env}
+    else:
+        env=dotenv_values(ENV,interpolate=False)
     if 'CODINO_PROFILES' in env:
         items=json.loads(env['CODINO_PROFILES'])
     elif env.get('API_KEY'):
@@ -57,8 +72,8 @@ def validate_url(url,proxy=False,resolve=False):
         raise HTTPException(422,'آدرس سرویس باید HTTPS عمومی و پراکسی مانند http://host:8080 باشد.')
 
 def save(settings):
-    with db(True):
-        items,proxy=read()
+    with db(True) as q:
+        items,proxy=read(q)
         old={x['id']:x for x in items}
         proxy='' if settings.clear_proxy else settings.proxy or proxy
         if proxy:
@@ -84,6 +99,9 @@ def save(settings):
         updates={'CODINO_PROFILES':json.dumps(profiles,ensure_ascii=False),'PROXY_URL':proxy,
                  'API_KEY':first.get('key',''),'BASE_URL':first.get('base',''),
                  'QUESTION_GENERATOR_MODEL':first.get('model','')}
+        if REMOTE:
+            q("INSERT INTO meta VALUES('ai',?) ON CONFLICT(keyname) DO UPDATE SET val=excluded.val",json.dumps(updates,ensure_ascii=False))
+            return dict(profiles=[{k:v for k,v in x.items() if k!='key'} for x in profiles],has_proxy=bool(proxy))
         keep=''
         if ENV.is_symlink():
             raise HTTPException(409,'فایل تنظیمات نباید پیوند باشد.')

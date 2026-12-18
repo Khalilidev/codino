@@ -4,9 +4,12 @@ from pathlib import Path
 from dotenv import dotenv_values
 from fastapi import HTTPException
 from .engine import Question
+from . import turso
 
+SERVERLESS=bool(os.environ.get('VERCEL'))
+REMOTE=turso.REMOTE
 PROJECT=Path(__file__).resolve().parents[2]
-ROOT=Path(os.environ.get('CODINO_HOME') or PROJECT).resolve()
+ROOT=Path(os.environ.get('CODINO_HOME') or ('/tmp/codino' if SERVERLESS else PROJECT)).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
 ENV=ROOT/'.env'
 DATA=ROOT/'.codino'
@@ -27,7 +30,23 @@ def verify(raw,stored):
     return hmac.compare_digest(password(raw,stored.split(':')[0]),stored)
 
 @contextmanager
+def remote(write=False):
+    conn=turso.Connection(write)
+    def sql(query,*params):
+        return conn.query(query,params)
+    try:
+        yield sql
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+@contextmanager
 def db(write=False):
+    if REMOTE:
+        with remote(write) as sql:
+            yield sql
+        return
     DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
     conn=sqlite3.connect(DATA/'codino.db',timeout=10)
     conn.row_factory=sqlite3.Row
@@ -70,20 +89,46 @@ def add(q,item,origin):
       key,item.title,item.body,item.level,item.category,json.dumps(item.model_dump()['cases']),int(time.time()),origin)
     return key
 
+SCHEMA_VERSION='19'
+
+def create_owner(q):
+    raw=os.getenv('CODINO_OWNER_PASSWORD','')
+    if not raw:
+        raise RuntimeError('Set CODINO_OWNER_PASSWORD (12-128 characters) before the first start')
+    if not strong(raw,admin=True):
+        raise RuntimeError('CODINO_OWNER_PASSWORD is too weak or shorter than 12 characters')
+    q('INSERT INTO users(id,username,secret,admin) VALUES(?,?,?,1)',uid(),ADMIN,password(raw))
+
 def init():
     DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
     for path in DATA.glob('events-????-??-??.log'):
         try:
             if path.stat().st_mtime<time.time()-30*86400:path.unlink()
         except OSError:pass
-    conn=sqlite3.connect(DATA/'codino.db',timeout=10)
-    try:
-        conn.execute('PRAGMA journal_mode=WAL')
-    finally:
-        conn.close()
+    if REMOTE:
+        if not os.getenv('TURSO_AUTH_TOKEN'):
+            raise RuntimeError('Set TURSO_AUTH_TOKEN')
+        if not os.getenv('CODINO_MASTER_KEY'):
+            raise RuntimeError('Set CODINO_MASTER_KEY')
+        try:
+            with db() as q:
+                marker=q("SELECT val FROM meta WHERE keyname='ready'")
+        except turso.TursoError:
+            marker=[]
+        if marker and marker[0]['val']==SCHEMA_VERSION:
+            return
+    else:
+        conn=sqlite3.connect(DATA/'codino.db',timeout=10)
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+        finally:
+            conn.close()
+    if REMOTE:
+        turso.script([x for x in SCHEMA.split(';')])
     with db(True) as q:
-        for stmt in SCHEMA.split(';'):
-            q(stmt)
+        if not REMOTE:
+            for stmt in SCHEMA.split(';'):
+                q(stmt)
         version=q("SELECT val FROM meta WHERE keyname='schema'")
         if not version:
             q("INSERT INTO meta VALUES('schema','1')")
@@ -95,10 +140,15 @@ def init():
             raise RuntimeError('Unsupported database schema')
         upgrade(q)
         admins=q('SELECT secret FROM users WHERE admin=1 AND username=? AND active=1',ADMIN)
+        if not admins and REMOTE:
+            create_owner(q)
+            admins=q('SELECT secret FROM users WHERE admin=1 AND username=? AND active=1',ADMIN)
         if not admins:
             raise RuntimeError('Run python -m app.setup_admin first')
         if PROD and verify('123456789',admins[0]['secret']):
             raise RuntimeError('Replace demo password before production')
+        if REMOTE:
+            q("INSERT INTO meta VALUES('ready',?) ON CONFLICT(keyname) DO UPDATE SET val=excluded.val",SCHEMA_VERSION)
 
 def strong(s, *, admin=False):
     minimum=12 if admin else 8

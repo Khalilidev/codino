@@ -205,4 +205,6 @@ def mount(app,admin,student):
             if len(active)>=5 or any(x['owner']==u['id'] for x in active):raise HTTPException(429,'در حال داوری')
             job=uid()
             put(q,job,u['id'],'cpp_pending',dict(edu=id,**x.model_dump()),'')
-            return {'job':job}
+        from .main import finish_now
+        finish_now(job)
+        return {'job':job}

@@ -58,6 +58,16 @@ def process(j):
         with db(True) as q:
             if current(q,j):finish(q,j,'failed' if ai else 'cpp_done',msg if ai else json.dumps(dict(ok=False,status='IE',error=msg)),sum(usage))
 
+def run_now(job):
+    with db(True) as q:
+        rows=q("SELECT * FROM jobs JOIN task USING(id) WHERE id=? AND status IN ('pending','cpp_pending')",job)
+        if not rows or not current(q,rows[0]):return
+        j=rows[0]
+        j['tries']+=1
+        q('UPDATE task SET tries=? WHERE id=?',j['tries'],j['id'])
+        q('UPDATE jobs SET detail=? WHERE id=?',str(int(time.time())+185),j['id'])
+    process(j)
+
 def start():
     stop=threading.Event()
     with db(True) as q:

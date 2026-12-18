@@ -1,10 +1,11 @@
 import os
 from cryptography.fernet import Fernet
-from .db import ROOT
+from .db import ROOT,REMOTE
 
 def cipher():
     key=os.getenv('CODINO_MASTER_KEY')
     if key:return Fernet(key.encode())
+    if REMOTE:raise RuntimeError('CODINO_MASTER_KEY is required')
     path=ROOT/'.codino'/'vault.key'
     path.parent.mkdir(mode=0o700,exist_ok=True)
     if path.is_symlink():raise RuntimeError('Invalid key path')

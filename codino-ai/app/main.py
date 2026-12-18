@@ -1,4 +1,4 @@
-import hashlib, json, re, secrets, time
+import hashlib, json, re, secrets, threading, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -6,9 +6,10 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse,FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from .engine import BaseModel
 from pydantic import Field
-from .db import ADMIN,PROD,db,init,uid,password,verify,strong,limit,check_category,add,setting
+from .db import ADMIN,PROD,SERVERLESS,db,init,uid,password,verify,strong,limit,check_category,add,setting
 from .engine import Question, Case, Diagram, Program
 from . import provider, cpp
 from .db import archive,event
@@ -18,11 +19,36 @@ WEB=Path(__file__).resolve().parents[2]/'Codino'
 COOKIE='__Host-codino' if PROD else 'codino_local'
 ORIGIN=setting('CODINO_ORIGIN').rstrip('/')
 
+BOOT=threading.Lock()
+READY=False
+
+def boot(force=False):
+    global READY
+    if READY and not force:return
+    with BOOT:
+        if READY and not force:return
+        if PROD and not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]+)?',ORIGIN):
+            raise RuntimeError('Set CODINO_ORIGIN=https://your-domain')
+        init()
+        READY=True
+
+def client_ip(request):
+    if SERVERLESS:
+        forwarded=request.headers.get('x-forwarded-for','').split(',')[0].strip()
+        if forwarded:return forwarded
+    return request.client.host if request.client else 'unknown'
+
+def finish_now(job):
+    if SERVERLESS:
+        from .tasks import run_now
+        run_now(job)
+
 @asynccontextmanager
 async def startup(app):
-    if PROD and not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]+)?',ORIGIN):
-        raise RuntimeError('Set CODINO_ORIGIN=https://your-domain')
-    init()
+    if SERVERLESS:
+        yield
+        return
+    boot(True)
     from .tasks import start
     stop=start()
     try:yield
@@ -46,8 +72,12 @@ async def protect(request: Request,call_next):
         if not size.isdigit() or len(size)>8 or int(size)>256000:
             return JSONResponse({'detail':'اندازه درخواست مجاز نیست.'},413)
     try:
+        if not READY:
+            await run_in_threadpool(boot)
         response=await call_next(request)
     except Exception as exc:
+        import logging
+        logging.getLogger('uvicorn.error').exception('codino request failed')
         event('request',type(exc).__name__)
         response=JSONResponse({'detail':'خطای داخلی سرویس'},500)
     if response.status_code>=400:
@@ -111,8 +141,9 @@ class Login(BaseModel):
 def auth(mode:Literal['register','login','admin'],x:Login,request:Request,response:Response):
     name=x.login.strip().lower()
     email=x.email.strip().lower()
-    limit('ip:'+request.client.host,40,300)
-    limit('login:'+digest(request.client.host+'|'+name),12,300)
+    ip=client_ip(request)
+    limit('ip:'+ip,40,300)
+    limit('login:'+digest(ip+'|'+name),12,300)
     if mode=='register':
         if name==ADMIN or not re.fullmatch('[a-z][a-z0-9_-]{2,29}',name):
             raise HTTPException(422,'نام کاربری مجاز نیست. با حرف انگلیسی شروع کنید.')
@@ -425,6 +456,7 @@ def enqueue(x:provider.Generate,u=Depends(admin)):
         if len(q("SELECT id FROM jobs WHERE status='pending'"))>=3:
             raise HTTPException(429,'سه درخواست در حال اجراست. کمی صبر کنید.')
         put(q,job,u['id'],'pending',{'x':x.model_dump(),'tag':tag,'flow':is_flow(q,x.category)},fp)
+    finish_now(job)
     return {'job':job}
 
 @app.get('/api/admin/jobs/{job}')
@@ -488,6 +520,7 @@ def run_cpp(id:str,mode:Literal['run','submit'],x:cpp.Submission,u=Depends(stude
             raise HTTPException(429,'اجرا در صف است. کمی بعد دوباره تلاش کنید.')
         from .tasks import put
         put(q,job,u['id'],'cpp_pending',{'id':id,'mode':mode,'submission':x.model_dump()},'')
+    finish_now(job)
     return dict(job=job)
 
 @app.get('/api/cpp-result/{job}')
