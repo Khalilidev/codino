@@ -1,70 +1,866 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="fa" dir="rtl" data-theme="light">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#5b4bff">
-<meta name="author" content="نرگس عیدانی">
-<title>کارگاه کدنویسی | Codino</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='64' y2='64'%3E%3Cstop stop-color='%235b4bff'/%3E%3Cstop offset='1' stop-color='%23a855f7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M24 20 12 32l12 12M40 20l12 12-12 12' fill='none' stroke='white' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='47' cy='17' r='3.5' fill='%23ffd166'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/app.css">
-<link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/palette.css">
-<link rel="stylesheet" href="css/code.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#5b4bff" />
+  <title>کارگاه | Codino</title>
+  <style>
+    @font-face{font-family:Vazirmatn;src:url("/assets/fonts/Vazirmatn.woff2") format("woff2");font-weight:100 900;font-display:swap}
+    :root {
+      --brand: #5b4bff;
+      --brand-2: #a855f7;
+      --brand-btn: #5b4bff;
+      --brand-btn-2: #9333ea;
+      --brand-soft: #eeebff;
+      --accent: #06b6d4;
+      --accent-soft: #ecfeff;
+      --success: #059669;
+      --success-soft: #ecfdf5;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --proc-stroke: #7c3aed;
+      --proc-fill: #f5f3ff;
+
+      --bg: #f5f4fb;
+      --surface: #ffffff;
+      --surface-2: #faf9ff;
+      --surface-3: #f1effc;
+      --border: #e6e2f2;
+      --border-strong: #d5cfee;
+      --text: #181a33;
+      --text-2: #4d5170;
+      --text-3: #7d819b;
+
+      --shadow-sm: 0 1px 2px rgba(26, 24, 74, 0.06), 0 1px 3px rgba(26, 24, 74, 0.05);
+      --shadow: 0 5px 18px rgba(26, 24, 74, 0.09), 0 1px 3px rgba(26, 24, 74, 0.05);
+
+      --r-sm: 8px;
+      --r: 12px;
+      --r-lg: 20px;
+      --r-xl: 26px;
+
+      --font: "Vazirmatn", "Segoe UI", Tahoma, system-ui, sans-serif;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+      --grid-dot: rgba(100, 116, 139, 0.22);
+    }
+
+    [data-theme="dark"] {
+      --brand: #9a8bff;
+      --brand-2: #c084fc;
+      --brand-btn: #6d5efc;
+      --brand-btn-2: #9333ea;
+      --brand-soft: #242046;
+      --accent: #22d3ee;
+      --accent-soft: #0d2b33;
+      --success: #34d399;
+      --success-soft: #12281f;
+      --warn: #fbbf24;
+      --warn-soft: #2a2313;
+      --danger: #f87171;
+      --danger-soft: #2a1517;
+      --proc-stroke: #a78bfa;
+      --proc-fill: #20193b;
+
+      --bg: #090b1a;
+      --surface: #11152a;
+      --surface-2: #161b34;
+      --surface-3: #1d2340;
+      --border: #283052;
+      --border-strong: #39436b;
+      --text: #e9ecfb;
+      --text-2: #b0b8d4;
+      --text-3: #7f89a9;
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+      --shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+      --grid-dot: rgba(148, 163, 184, 0.16);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font);
+      background:
+        radial-gradient(1100px 540px at 88% -12%, rgba(91, 75, 255, 0.09), transparent 62%),
+        radial-gradient(900px 500px at 4% 16%, rgba(6, 182, 212, 0.06), transparent 58%),
+        var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.8;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    button, input, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; }
+    code {
+      font-family: var(--mono);
+      direction: ltr;
+      unicode-bidi: embed;
+      display: inline-block;
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      color: var(--brand);
+      padding: 0 7px;
+      border-radius: 6px;
+      font-size: 0.86em;
+    }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: saturate(1.6) blur(16px);
+      -webkit-backdrop-filter: saturate(1.6) blur(16px);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    [data-theme="dark"] .site-header {
+      background: rgba(17, 21, 42, 0.88);
+    }
+
+    .header-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark { width: 40px; height: 40px; flex: none; display: block; }
+    .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
+    .brand-text b {
+      font-size: 1.24rem;
+      font-weight: 900;
+      direction: ltr;
+      text-align: right;
+      background: linear-gradient(120deg, var(--brand), var(--brand-2));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .brand-text small { font-size: 0.72rem; color: var(--text-3); font-weight: 600; }
+
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-2);
+      display: inline-grid;
+      place-items: center;
+      transition: 0.16s ease;
+    }
+    .icon-btn:hover { border-color: var(--brand); color: var(--brand); background: var(--surface-2); }
+    .icon-btn svg { width: 20px; height: 20px; }
+    .i-moon { display: none; }
+    [data-theme="dark"] .i-sun { display: none; }
+    [data-theme="dark"] .i-moon { display: block; }
+
+    .studio-shell {
+      width: 100%;
+      max-width: 1260px;
+      margin: 20px auto 28px;
+      padding: 0 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      flex: 1;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .brief-card {
+      padding: 22px 24px;
+      border-radius: var(--r-xl);
+      background: linear-gradient(135deg, rgba(91, 75, 255, 0.05), var(--surface) 45%);
+      box-shadow: var(--shadow);
+    }
+
+    .brief-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    .meta-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: var(--surface-3);
+      color: var(--text-2);
+    }
+
+    .diff-easy { background: var(--success-soft); color: var(--success); }
+    .diff-medium { background: var(--warn-soft); color: var(--warn); }
+    .diff-hard { background: var(--danger-soft); color: var(--danger); }
+
+    .tag {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-3);
+    }
+
+    .brief-title {
+      font-size: clamp(1.2rem, 2.2vw, 1.55rem);
+      font-weight: 800;
+      margin-bottom: 10px;
+      color: var(--text);
+    }
+
+    .question-text { font-size: 0.96rem; color: var(--text-2); line-height: 1.95; }
+    .question-text p { margin-bottom: 8px; }
+    .question-text p:last-child { margin-bottom: 0; }
+    .question-text ul, .question-text ol { padding-inline-start: 22px; margin: 6px 0; }
+
+    .tips-callout {
+      margin-top: 14px;
+      padding: 12px 15px;
+      border-radius: var(--r);
+      background: var(--warn-soft);
+      border: 1px solid rgba(217, 119, 6, 0.25);
+      font-size: 0.82rem;
+      color: var(--text-2);
+    }
+
+    .tips-callout strong { color: var(--warn); display: block; margin-bottom: 4px; font-size: 0.8rem; }
+    .tips-callout ul { padding-inline-start: 18px; display: flex; flex-direction: column; gap: 3px; }
+
+    /* 3-Column Flowchart Studio */
+    .flow-layout {
+      display: grid;
+      grid-template-columns: 192px minmax(0, 1fr) 300px;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .flow-tool, .flow-props { padding: 14px; }
+    .flow-tool-group + .flow-tool-group {
+      border-top: 1px solid var(--border);
+      margin-top: 12px;
+      padding-top: 12px;
+    }
+
+    .flow-tool h3, .flow-props h3 {
+      font-size: 0.78rem;
+      color: var(--text-3);
+      margin-bottom: 8px;
+      font-weight: 700;
+    }
+
+    .shape-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+
+    .shape-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 9px 5px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-2);
+      color: var(--text-2);
+      font-size: 0.7rem;
+      font-weight: 700;
+      transition: 0.15s ease;
+    }
+
+    .shape-btn:hover {
+      border-color: var(--brand);
+      background: var(--brand-soft);
+      color: var(--brand);
+      transform: translateY(-1px);
+    }
+
+    .shape-btn svg { width: 44px; height: 24px; }
+
+    .action-list { display: flex; flex-direction: column; gap: 6px; }
+
+    .tool-action {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-2);
+      transition: 0.15s ease;
+    }
+
+    .tool-action:hover:not(:disabled) {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: var(--brand-soft);
+    }
+
+    .tool-action.primary {
+      background: linear-gradient(135deg, var(--brand-btn), var(--brand-btn-2));
+      border-color: transparent;
+      color: #ffffff;
+      font-weight: 700;
+      box-shadow: 0 4px 12px rgba(91, 75, 255, 0.25);
+    }
+
+    .tool-action.primary:hover:not(:disabled) { filter: brightness(1.07); color: #ffffff; }
+
+    .tool-action.active {
+      background: linear-gradient(135deg, var(--brand-btn), var(--brand-btn-2));
+      border-color: transparent;
+      color: #ffffff;
+    }
+
+    .tool-action.danger:hover:not(:disabled) {
+      border-color: var(--danger);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .tool-action:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .zoom-row {
+      display: grid;
+      grid-template-columns: 34px 1fr 34px;
+      gap: 4px;
+      align-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+    }
+
+    .zoom-btn {
+      height: 30px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      font-weight: 800;
+      color: var(--text-2);
+    }
+    .zoom-btn:hover { background: var(--surface-3); color: var(--brand); }
+    .zoom-label {
+      text-align: center;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--text-2);
+      border: 0;
+      background: transparent;
+    }
+
+    .tool-stats {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 0.76rem;
+      color: var(--text-3);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .stat-row { display: flex; justify-content: space-between; }
+    .stat-row b { color: var(--text); }
+
+    /* Canvas Panel */
+    .canvas-panel { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+
+    .canvas-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 9px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--text-3);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      color: var(--text-2);
+    }
+
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+    .status-pill.linking .status-dot { background: var(--brand); }
+    .status-pill.linking { color: var(--brand); }
+
+    .canvas-wrap {
+      position: relative;
+      height: clamp(480px, 64vh, 720px);
+      background: var(--surface);
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    .flow-svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      user-select: none;
+      cursor: grab;
+      outline: none;
+    }
+    .flow-svg:active { cursor: grabbing; }
+    .flow-svg.linking-mode { cursor: crosshair; }
+
+    .empty-overlay {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      text-align: center;
+      pointer-events: none;
+      padding: 20px;
+      color: var(--text-3);
+    }
+    .empty-overlay[hidden] { display: none; }
+    .empty-overlay strong { display: block; font-size: 0.98rem; color: var(--text-2); margin-bottom: 4px; }
+    .empty-overlay span { font-size: 0.8rem; }
+
+    .canvas-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.72rem;
+      color: var(--text-3);
+    }
+
+    /* SVG Elements */
+    .flow-node { cursor: move; }
+    .flow-svg.linking-mode .flow-node { cursor: crosshair; }
+
+    .flow-shape {
+      fill: var(--proc-fill);
+      stroke: var(--proc-stroke);
+      stroke-width: 2.1;
+      transition: stroke 0.14s ease, filter 0.14s ease;
+    }
+
+    .flow-node:hover .flow-shape { stroke: var(--brand); }
+    .flow-node.type-start .flow-shape { fill: var(--success-soft); stroke: var(--success); }
+    .flow-node.type-end .flow-shape { fill: var(--danger-soft); stroke: var(--danger); }
+    .flow-node.type-io .flow-shape { fill: var(--warn-soft); stroke: var(--warn); }
+    .flow-node.type-process .flow-shape { fill: var(--proc-fill); stroke: var(--proc-stroke); }
+    .flow-node.type-decision .flow-shape { fill: var(--brand-soft); stroke: var(--brand); }
+
+    .flow-node.selected .flow-shape {
+      stroke-width: 3.2;
+      filter: drop-shadow(0 0 8px rgba(91, 75, 255, 0.3));
+    }
+
+    .flow-node.running .flow-shape {
+      stroke: var(--accent);
+      stroke-width: 3.6;
+      filter: drop-shadow(0 0 11px rgba(6, 182, 212, 0.55));
+    }
+
+    .flow-node.link-source .flow-shape {
+      stroke: var(--brand);
+      stroke-dasharray: 6 4;
+      stroke-width: 3;
+    }
+
+    .flow-node-text {
+      fill: var(--text);
+      font-family: var(--font);
+      font-size: 12.5px;
+      font-weight: 600;
+      text-anchor: middle;
+      pointer-events: none;
+    }
+
+    .flow-edge-hit { fill: none; stroke: transparent; stroke-width: 18; cursor: pointer; }
+    .flow-edge-line { fill: none; stroke: var(--text-3); stroke-width: 2.1; pointer-events: none; }
+    .flow-edge:hover .flow-edge-line { stroke: var(--brand); }
+    .flow-edge.selected .flow-edge-line { stroke: var(--brand); stroke-width: 3; }
+
+    .edge-label-bg { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.2; }
+    .flow-edge.selected .edge-label-bg { fill: var(--brand-soft); stroke: var(--brand); }
+    .edge-label-text { fill: var(--text-2); font-family: var(--font); font-size: 11px; font-weight: 700; text-anchor: middle; pointer-events: none; }
+
+    /* Properties & Runner Panel */
+    .props-empty { font-size: 0.8rem; color: var(--text-3); line-height: 1.85; }
+    .props-empty ul { margin-top: 8px; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+    .prop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+
+    .type-pill {
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--proc-fill);
+      color: var(--proc-stroke);
+    }
+    .type-pill.type-start { background: var(--success-soft); color: var(--success); }
+    .type-pill.type-end { background: var(--danger-soft); color: var(--danger); }
+    .type-pill.type-io { background: var(--warn-soft); color: var(--warn); }
+    .type-pill.type-decision { background: var(--brand-soft); color: var(--brand); }
+
+    .prop-label { display: block; font-size: 0.76rem; font-weight: 700; color: var(--text-2); margin: 10px 0 6px; }
+
+    .prop-input {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.86rem;
+      resize: vertical;
+    }
+
+    .prop-input:focus {
+      outline: none;
+      border-color: var(--brand);
+      box-shadow: 0 0 0 3px rgba(91, 75, 255, 0.14);
+    }
+
+    .quick-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .chip-btn:hover { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
+
+    .prop-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .edge-route {
+      font-size: 0.78rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      color: var(--text-2);
+    }
+
+    .runner-box {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .runner-banner {
+      padding: 9px 11px;
+      border-radius: 10px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .runner-banner.ok { background: var(--success-soft); color: var(--success); border: 1px solid rgba(5, 150, 105, 0.25); }
+    .runner-banner.warn { background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(217, 119, 6, 0.25); }
+    .runner-banner.err { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(220, 38, 38, 0.25); }
+
+    .runner-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 220px;
+      overflow-y: auto;
+      font-size: 0.75rem;
+    }
+
+    .runner-list li {
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      line-height: 1.65;
+    }
+
+    .runner-list li.err-item {
+      background: var(--danger-soft);
+      border-color: rgba(220, 38, 38, 0.25);
+      color: var(--danger);
+    }
+
+    .site-footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 18px 20px;
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--text-3);
+      margin-top: auto;
+    }
+
+    @media (max-width: 1020px) {
+      .flow-layout { grid-template-columns: 1fr; }
+      .shape-grid { grid-template-columns: repeat(5, 1fr); }
+      .canvas-wrap { height: 56vh; min-height: 380px; }
+    }
+
+    @media (max-width: 620px) {
+      .shape-grid { grid-template-columns: repeat(3, 1fr); }
+      .brief-card { padding: 18px; }
+    }
+
+    @media print {
+      .site-header, .flow-tool, .flow-props, .canvas-bar, .canvas-foot, .site-footer {
+        display: none !important;
+      }
+      body { background: #ffffff; }
+      .flow-layout { display: block; }
+      .card { box-shadow: none; border: 1px solid #cbd5e1; }
+      .canvas-wrap { height: 560px; }
+    }
+  [hidden]{display:none!important}
+.studio-shell{max-width:1800px;padding:0 12px;margin:12px auto}
+.flow-layout{grid-template-columns:194px minmax(0,1fr) minmax(275px,23vw);gap:10px}
+.side{display:grid;gap:10px;min-width:0}
+.side .card{padding:14px}
+.question-text,#result,#current,#sample{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem;line-height:1.8}
+#result:not(:empty),#current,#sample{padding:9px;background:var(--brand-soft);border-radius:10px;margin:8px 0}
+#result{font-weight:bold}
+#stdin,.prop-input{direction:ltr;text-align:left;font-family:monospace}
+#stdin{width:100%;border:1px solid var(--border);background:var(--surface);color:var(--text);padding:10px;border-radius:10px}
+.side button{margin-top:6px}
+#trace button,summary,.back{color:var(--brand);cursor:pointer;font-weight:bold;font-size:.86rem}
+#trace button{padding:6px 10px;border-radius:8px;background:var(--brand-soft);border:none}
+#trace button:disabled{opacity:.45}
+.side h1{font-size:1.05rem}
+details,label{font-size:.83rem}
+code{display:block;direction:ltr;text-align:left;color:var(--brand);padding:4px}
+.canvas-wrap{height:calc(100dvh - 180px);min-height:460px}
+.flow-node.running>*:first-child{stroke:var(--success)!important;stroke-width:5px!important}
+@media(min-width:901px){
+.side,.flow-tool{max-height:calc(100dvh - 108px);overflow:auto;scrollbar-width:thin}
+.flow-tool{padding:10px}.shape-btn{min-height:48px}
+}
+@media(max-width:900px){
+.flow-layout{display:flex;flex-direction:column;align-items:stretch}
+.side{display:contents}.brief-card{order:-3}.flow-tool{order:-2}.canvas-panel{order:-1}
+.action-list,.shape-grid{display:flex;flex-wrap:wrap;gap:6px}.flow-tool button{width:auto;flex:auto}
+.tool-stats,.flow-tool h3{display:none}.canvas-wrap{height:52vh;min-height:300px}
+.flow-tool-group+.flow-tool-group{padding-top:5px;margin-top:5px}
+}
+</style>
+<link rel="stylesheet" href="/css/code.css">
+<link rel="stylesheet" href="/css/palette.css">
 </head>
-<body class="studio-page">
-<header class="site-header" id="site-header">
-  <div class="shell header-inner">
-    <a class="brand" href="index.html" aria-label="Codino، صفحه اصلی">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 48 48" fill="none"><rect width="48" height="48" rx="13" fill="url(#bm)"/><path d="M19 15 9 24l10 9M29 15l10 9-10 9" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="36" cy="12" r="3" fill="#ffd166"/><defs><linearGradient id="bm" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#5b4bff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs></svg>
-      </span>
-      <span class="brand-text"><b>Codino</b><small>کارگاه کدنویسی</small></span>
-    </a>
-
-    <nav class="main-nav" aria-label="ناوبری کارگاه">
-      <a href="index.html">خانه</a>
-      <a href="index.html#/problems">بانک تمرین‌ها</a>
-      <a href="index.html#/dashboard">داشبورد من</a>
-      <a href="studio.html">کارگاه کد</a>
-    </nav>
-
-    <div class="header-actions">
-      <button class="icon-btn" id="theme-toggle" type="button" title="تغییر پوسته" aria-label="تغییر پوسته">
-        <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke-linecap="round"/></svg>
-        <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" stroke-linejoin="round"/></svg>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="codinoGrad" x1="0" y1="0" x2="48" y2="48">
+              <stop stop-color="#5b4bff" />
+              <stop offset="1" stop-color="#a855f7" />
+            </linearGradient>
+          </defs>
+          <rect width="48" height="48" rx="13" fill="url(#codinoGrad)" />
+          <path d="M19 15 9 24l10 9M29 15l10 9-10 9" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="36" cy="12" r="3" fill="#ffd166" />
+        </svg>
+        <div class="brand-text">
+          <b>Codino</b>
+          <small>کارگاه تمرین</small>
+        </div>
+      </div>
+      <a class="back" href="/#/dashboard">بازگشت به داشبورد</a><button type="button" class="icon-btn" id="themeToggle" title="تغییر پوسته روشن/تیره" aria-label="تغییر پوسته">
+        <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke-linecap="round" />
+        </svg>
+        <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" stroke-linejoin="round" />
+        </svg>
       </button>
     </div>
-  </div>
-</header>
+  </header>
 
-<main id="studio-view" class="shell studio-view" tabindex="-1">
-  <div class="studio-loading">در حال آماده‌سازی کارگاه…</div>
-  <noscript><div class="studio-empty">برای استفاده از کارگاه کدنویسی، جاوااسکریپت مرورگر باید فعال باشد.</div></noscript>
-</main>
+  <div role="status" id="studioWait" style="padding:24px;text-align:center">در حال دریافت تمرین…</div>
+  <main class="studio-shell" hidden>
+    <section class="flow-layout" aria-label="محیط رسم و اجرای فلوچارت">
+      <aside class="card flow-tool">
+        <div class="flow-tool-group">
+          <h3>افزودن بلوک</h3>
+          <div class="shape-grid">
+            <button type="button" class="shape-btn" data-add="start">
+              <svg viewBox="0 0 54 28"><rect x="3" y="4" width="48" height="20" rx="10" fill="var(--success-soft)" stroke="var(--success)" stroke-width="2" /></svg>
+              <span>شروع</span>
+            </button>
+            <button type="button" class="shape-btn" data-add="io">
+              <svg viewBox="0 0 54 28"><polygon points="11,4 51,4 43,24 3,24" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="2" /></svg>
+              <span>ورودی/خروجی</span>
+            </button>
+            <button type="button" class="shape-btn" data-add="process">
+              <svg viewBox="0 0 54 28"><rect x="4" y="4" width="46" height="20" rx="4" fill="var(--proc-fill)" stroke="var(--proc-stroke)" stroke-width="2.1" /></svg>
+              <span>پردازش</span>
+            </button>
+            <button type="button" class="shape-btn" data-add="decision">
+              <svg viewBox="0 0 54 28"><polygon points="27,2 51,14 27,26 3,14" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2" /></svg>
+              <span>شرط</span>
+            </button>
+            <button type="button" class="shape-btn" data-add="end">
+              <svg viewBox="0 0 54 28"><rect x="3" y="4" width="48" height="20" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2" /></svg>
+              <span>پایان</span>
+            </button>
+          </div>
+        </div>
 
-<footer class="site-footer">
-  <div class="shell footer-inner">
-    <div class="footer-brand">
-      <span class="brand-mark small" aria-hidden="true">
-        <svg viewBox="0 0 48 48" fill="none"><rect width="48" height="48" rx="13" fill="url(#bf)"/><path d="M19 15 9 24l10 9M29 15l10 9-10 9" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="bf" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#5b4bff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs></svg>
-      </span>
-      <div class="footer-brand-text"><b>Codino</b><p>یادگیری برنامه‌نویسی، گام‌به‌گام و با تمرین.</p></div>
-    </div>
-    <div class="footer-links">
-      <a href="index.html">خانه</a>
-      <a href="index.html#/path">مسیر یادگیری</a>
-      <a href="index.html#/problems">بانک تمرین‌ها</a>
-      <a href="index.html#/about">درباره ما</a>
-    </div>
-    <p class="footer-credit">طراحی و توسعه توسط <b>نرگس عیدانی</b></p>
-  </div>
-</footer>
+        <div class="flow-tool-group">
+          <h3>بررسی و اجرا</h3>
+          <div class="action-list">
+            
+            <button type="button" class="tool-action" id="btnConnectMode">
+              <span>حالت اتصال فلش</span>
+              <span id="connectBadge">خاموش</span>
+            </button>
+            <button type="button" class="tool-action" id="btnUndo" disabled>
+              <span>بازگشت (Undo)</span>
+              <span>Ctrl+Z</span>
+            </button>
+            <button type="button" class="tool-action" id="btnExportSvg">
+              <span>دانلود تصویر SVG</span>
+              <span>↓</span>
+            </button>
+            <button type="button" class="tool-action danger" id="btnClear">
+              <span>پاک کردن بوم</span>
+              <span>×</span>
+            </button>
+          </div>
+        </div>
 
-<script src="js/common.js"></script>
-<script src="js/data.js"></script>
-<script src="js/jscpp.js"></script>
-<script src="js/code.js"></script>
-<script src="js/studio.js"></script>
-</body>
-</html>
+        <div class="flow-tool-group">
+          <h3>بزرگ‌نمایی</h3>
+          <div class="zoom-row">
+            <button type="button" class="zoom-btn" id="btnZoomOut" title="کوچک‌نمایی">-</button>
+            <button type="button" class="zoom-label" id="btnZoomReset" title="بازنشانی نما">100%</button>
+            <button type="button" class="zoom-btn" id="btnZoomIn" title="بزرگ‌نمایی">+</button>
+          </div>
+        </div>
+
+        <div class="tool-stats">
+          <div class="stat-row"><span>تعداد بلوک‌ها</span><b id="statNodes">0</b></div>
+          <div class="stat-row"><span>تعداد اتصال‌ها</span><b id="statEdges">0</b></div>
+        </div>
+      </aside>
+
+      <div class="card canvas-panel">
+        <div class="canvas-bar">
+          <span class="status-pill" id="canvasStatus">
+            <span class="status-dot"></span>
+            <span id="statusText">آماده رسم — ذخیره خودکار فعال</span>
+          </span>
+          <span>برای جابه‌جایی صفحه، فضای خالی بوم را بکشید</span>
+        </div>
+
+        <div class="canvas-wrap">
+          <div class="empty-overlay" id="emptyOverlay">
+            <div>
+              <strong>بوم فلوچارت آماده طراحی است</strong>
+              <span>برای شروع، از جعبه ابزار سمت راست یک بلوک اضافه کنید.</span>
+            </div>
+          </div>
+          <svg id="flowSvg" class="flow-svg" viewBox="0 0 920 560" tabindex="0" aria-label="بوم رسم فلوچارت">
+            <defs>
+              <pattern id="gridPattern" width="20" height="20" patternUnits="userSpaceOnUse">
+                <circle cx="2" cy="2" r="1.2" fill="var(--grid-dot)" />
+              </pattern>
+              <marker id="arrowHead" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+                <path d="M0,0 L9,3.5 L0,7 Z" fill="var(--text-3)" />
+              </marker>
+              <marker id="arrowHeadSelected" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+                <path d="M0,0 L9,3.5 L0,7 Z" fill="var(--brand)" />
+              </marker>
+            </defs>
+            <rect id="gridBg" x="-4000" y="-4000" width="8000" height="8000" fill="url(#gridPattern)" />
+            <g id="edgesLayer"></g>
+            <g id="nodesLayer"></g>
+          </svg>
+        </div>
+
+        <div class="canvas-foot">
+          <span>کلیک روی بلوک برای ویرایش متن | کلید Delete برای حذف مورد انتخاب‌شده</span>
+          <span>تغییرات در مرورگر ذخیره می‌شوند</span>
+        </div>
+      </div>
+
+      <div class="side">
+      <section class="card brief-card"><h1 id="title">دریافت سؤال…</h1><div class="question-text" id="body"></div>
+      <details><summary>شیوهٔ نوشتن بلوک‌ها</summary>
+      برای هر عدد یک بلوک ورودی و برای هر چاپ یک بلوک ورودی/خروجی بگذارید.
+      <code>input x<br>print x<br>print "زوج"</code>
+      هر پردازش یک انتساب و هر شرط یک عبارت با دو فلش بله و خیر دارد.
+      <code>x = x + 1<br>x % 2 == 0<br>x &gt; 0 and x &lt; 9</code>
+      برای حلقه، فلش را به شرط برگردانید. نام متغیر را با حرف انگلیسی شروع کنید.</details></section>
+      <aside class="card flow-props" id="propsPanel" aria-label="تنظیمات و اجرای فلوچارت"></aside>
+      <section class="card"><div id="sample"></div><label for="stdin">ورودی آزمایشی · عددها را با فاصله جدا کنید</label>
+      <input id="stdin" dir="ltr"><button class="tool-action primary" id="btnCheckRun">اجرای آزمایشی ▶</button>
+      <div role="status" id="result"></div><div id="trace" hidden><div id="current"></div><button id="prev">گام قبلی</button> <button id="next">گام بعدی</button></div>
+      <button id="submit" class="tool-action">ارسال و ثبت حل</button></section></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    Codino — مسیر یادگیری مبانی برنامه‌نویسی، گام‌به‌گام و با تمرین
+  </footer>
+
+  <script type="module" src="/js/studio.js"></script></body></html>
