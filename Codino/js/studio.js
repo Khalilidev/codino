@@ -1,153 +1,559 @@
-/* Offline studio page logic: picker + code workspace backed by the bundled snapshot. */
+/* Live Codino Studio (/studio/{id}) — synced with FastAPI engine.py & Judge0, with full VS Code editor. */
 (function () {
   "use strict";
 
-  const { $, esc, fa, initTheme } = window.CodinoCommon;
-  const snapshot = window.__CODINO_SNAPSHOT__ || {};
-  const problems = Array.isArray(snapshot.problems) ? snapshot.problems : [];
-  const details = snapshot.problemDetails || {};
-  const chapters = new Map((snapshot.chapters || []).map((chapter) => [chapter.id, chapter.title]));
+  const { $, esc, fa, initTheme, api, toast, copyText, sleep, formatScalarList, store } = window.CodinoCommon;
+  const { NODE_SPECS, shapePreviewSvg, FlowchartCanvas } = window.CodinoFlow;
   const view = $("#studio-view");
+  const subTitle = $("#studio-sub-title");
+
   const DEFAULT_CPP = `#include <iostream>
 using namespace std;
 
 int main() {
-    // کد خود را اینجا بنویسید.
+    // کد خود را اینجا بنویسید
     return 0;
 }
 `;
 
-  function safeHtml(value) {
-    return String(value ?? "")
-      .replace(/<\s*(script|style|iframe|object|embed|form)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  function normalizeDigits(str) {
+    return String(str ?? "")
+      .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 1632));
   }
 
-  function resolveRequestedId() {
+  function resolveExerciseId() {
+    const fromPath = /^\/studio\/([^/]+)\/?$/.exec(location.pathname || "");
+    if (fromPath) return decodeURIComponent(fromPath[1]).trim();
     const params = new URLSearchParams(location.search);
     const fromQuery = params.get("id") || params.get("problem");
     if (fromQuery) return fromQuery.trim();
-    const fromPath = /^\/studio\/([^/]+)\/?$/.exec(location.pathname || "");
-    if (fromPath) return decodeURIComponent(fromPath[1]).trim();
-    const hash = decodeURIComponent(location.hash || "").replace(/^#\/?/, "").replace(/^problem\//, "");
-    return hash.startsWith("studio") ? "" : hash.trim();
+    const hash = decodeURIComponent(location.hash || "").replace(/^#\/?/, "");
+    return hash.trim();
   }
 
-  function renderPicker() {
-    document.title = "کارگاه کدنویسی | Codino";
-    const list = problems.filter((problem) => (problem.languages || []).includes("cpp"));
+  function renderAuthRequired(exerciseId, message) {
+    document.title = "ورود دانشجو | Codino";
     view.innerHTML = `
-      <div class="studio-head">
-        <span class="studio-kicker"><span aria-hidden="true">✦</span> کارگاه کدنویسی Codino</span>
-        <h1>یک تمرین را باز کن، کد C++ بنویس و همان‌جا اجرا کن</h1>
-        <p>این کارگاه بدون اینترنت و مستقیم از روی فایل کار می‌کند: کد را در ویرایشگر بنویس، ورودی نمونه را بده و خروجی را ببین. برای ثبت پاسخ و داوری کامل، از دکمه‌ی «ارسال پاسخ» به صفحه‌ی همان تمرین برو.</p>
-      </div>
-      <div class="studio-search-row">
-        <input id="studio-search" type="search" placeholder="جست‌وجو در عنوان، فصل یا موضوع…" aria-label="جست‌وجوی تمرین">
-        <span class="studio-count" id="studio-count" role="status"></span>
-      </div>
-      <div class="studio-grid" id="studio-grid"></div>`;
-
-    const grid = $("#studio-grid");
-    const count = $("#studio-count");
-    const search = $("#studio-search");
-
-    const cardHtml = (problem) => {
-      const chapterTitle = problem.chapter_title || chapters.get(problem.chapter) || "";
-      const topics = (problem.topics || []).slice(0, 3).join(" · ");
-      const langs = (problem.languages || []).includes("py") ? "C++ و Python" : "C++";
-      return `<a class="card studio-pick" href="studio.html?id=${encodeURIComponent(problem.id)}">
-        <div>
-          <div class="studio-pick-top">
-            <span class="studio-badge gray">${esc(chapterTitle)}</span>
-            <span class="studio-badge ${esc(problem.difficulty || "")}">${esc(problem.difficulty_label || problem.difficulty || "")}</span>
+      <div class="card auth-required" style="margin-top:36px">
+        <span class="eyebrow">کارگاه تمرین Codino</span>
+        <h2>ورود با حساب دانشجو لازم است</h2>
+        <p>${esc(message || "برای ورود به کارگاه، اجرا و ثبت پاسخ باید با حساب دانشجو وارد شوید.")}</p>
+        <div class="form-error" id="studio-login-err" hidden></div>
+        <form id="studio-login-form" style="text-align:start;margin-top:16px" novalidate>
+          <div class="form-field">
+            <label for="sl-login">نام کاربری یا ایمیل</label>
+            <input id="sl-login" name="login" dir="ltr" autocomplete="username" required placeholder="student">
           </div>
-          <h2>${esc(problem.title)}</h2>
-          <p>${esc(topics)}</p>
+          <div class="form-field">
+            <label for="sl-pass">رمز عبور</label>
+            <input id="sl-pass" name="password" type="password" dir="ltr" autocomplete="current-password" required>
+          </div>
+          <button class="btn btn-primary btn-block" type="submit" id="sl-submit">ورود و باز کردن تمرین</button>
+        </form>
+        <div class="row" style="justify-content:center;margin-top:14px">
+          <a class="btn btn-outline btn-sm" href="/">بازگشت به صفحه‌ی اصلی</a>
+          <a class="btn btn-ghost btn-sm" href="/#/problems">بانک تمرین‌ها</a>
         </div>
-        <div class="studio-pick-foot"><span>${esc(langs)}</span><span>باز کردن کارگاه ←</span></div>
-      </a>`;
+      </div>`;
+
+    const form = $("#studio-login-form");
+    const errBox = $("#studio-login-err");
+    const submitBtn = $("#sl-submit");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      errBox.hidden = true;
+      const login = form.login.value.trim();
+      const password = form.password.value;
+      if (!login || !password) {
+        errBox.textContent = "نام کاربری و رمز عبور را وارد کنید.";
+        errBox.hidden = false;
+        return;
+      }
+      submitBtn.classList.add("is-loading");
+      submitBtn.disabled = true;
+      try {
+        await api("/api/auth/login", { method: "POST", body: { login, password, email: "" } });
+        toast("خوش برگشتی!", "در حال باز کردن کارگاه…", "success", 2200);
+        await loadExercise(exerciseId);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+        submitBtn.classList.remove("is-loading");
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
+  function renderError(title, msg) {
+    document.title = "خطا | Codino";
+    view.innerHTML = `
+      <div class="studio-empty" style="margin-top:40px">
+        <h2>${esc(title)}</h2>
+        <p>${esc(msg)}</p>
+        <div class="row" style="justify-content:center;margin-top:16px">
+          <a class="btn btn-primary" href="/#/problems">بازگشت به بانک تمرین‌ها</a>
+          <a class="btn btn-outline" href="/">صفحه‌ی اصلی</a>
+        </div>
+      </div>`;
+  }
+
+  // =========================================================================
+  // Server Flowchart Workspace (codino-ai/app/engine.py)
+  // =========================================================================
+  function renderFlowWorkspace(exerciseId, ex) {
+    document.title = `${ex.title} | کارگاه فلوچارت Codino`;
+    if (subTitle) subTitle.textContent = "کارگاه فلوچارت";
+    const storageKey = `codino:flow:${ex.owner}:${exerciseId}`;
+    const sampleInputs = formatScalarList(ex.sample?.inputs || []);
+    const sampleOutputs = formatScalarList(ex.sample?.outputs || []);
+
+    let initialGraph = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (saved && Array.isArray(saved.nodes) && saved.nodes.length) initialGraph = saved;
+    } catch { /* ignore */ }
+    if (!initialGraph) {
+      initialGraph = {
+        nodes: [
+          { id: "n_start", type: "start", x: 160, y: 30, text: "شروع" },
+          { id: "n_end", type: "end", x: 160, y: 260, text: "پایان" },
+        ],
+        edges: [],
+      };
+    }
+
+    view.innerHTML = `
+      <div class="flow-page">
+        <div class="ws-topbar flow-topbar">
+          <a class="btn btn-sm btn-ghost" href="/#/problems">→ بانک تمرین‌ها</a>
+          <div class="ws-title">
+            <h1>${esc(ex.title)}</h1>
+            <div class="ws-meta">
+              <span class="badge badge-brand">${esc(ex.category)}</span>
+              <span class="badge">فلوچارت اجرایی (سرور)</span>
+              <span class="dim">نسخه ${fa(ex.revision)}</span>
+            </div>
+          </div>
+          <div class="ws-tools">
+            <span class="flow-save-state ok" id="flow-save-state">ذخیره محلی فعال</span>
+            <button class="btn btn-sm btn-outline" id="flow-run-btn" type="button">▶ اجرای آزمایشی</button>
+            <button class="btn btn-sm btn-primary" id="flow-submit-btn" type="button">ارسال و داوری نهایی</button>
+          </div>
+        </div>
+
+        <div class="flow-brief card">
+          <div class="flow-brief-main">
+            <span class="eyebrow">صورت مسئله</span>
+            <p style="white-space:pre-wrap">${esc(ex.body)}</p>
+            <div class="sync-sample-pair">
+              <div><span>ورودی نمونه</span><pre class="code-hl">${window.CodinoCode.highlightData(sampleInputs || "(بدون ورودی)")}</pre></div>
+              <div><span>خروجی نمونه</span><pre class="code-hl">${window.CodinoCode.highlightData(sampleOutputs)}</pre></div>
+            </div>
+            <div class="sync-syntax-box">
+              <b>قالب دستورات قابل اجرا در موتور فلوچارت Codino:</b>
+              خواندن ورودی (ورودی/خروجی): <code>input x</code> ·
+              چاپ خروجی (ورودی/خروجی): <code>print x + 1</code> ·
+              محاسبه (پردازش): <code>s = s + x</code> ·
+              شرط (شرط): <code>x &gt; 0</code> یا <code>n % 2 == 0</code> (با دو فلش دقیقاً با برچسب <code>بله</code> و <code>خیر</code>)
+            </div>
+          </div>
+        </div>
+
+        <div id="flow-verdict" hidden></div>
+
+        <div class="flow-layout">
+          <aside class="flow-tool card">
+            <div class="flow-tool-group">
+              <h4>افزودن بلوک</h4>
+              <div class="flow-tool-grid">
+                ${["start", "end", "io", "process", "decision"].map((k) => `
+                  <button class="flow-tool-btn" type="button" data-add="${k}">
+                    ${shapePreviewSvg(k)}<span>${NODE_SPECS[k].label}</span>
+                  </button>`).join("")}
+              </div>
+            </div>
+            <div class="flow-tool-group">
+              <h4>ویرایش</h4>
+              <div class="flow-tool-list">
+                <button class="flow-tool-action" type="button" id="flow-undo" disabled>واگرد (Ctrl+Z)</button>
+                <button class="flow-tool-action" type="button" id="flow-redo" disabled>ازنو (Ctrl+Y)</button>
+                <button class="flow-tool-action" type="button" id="flow-dup">کپی بلوک</button>
+                <button class="flow-tool-action flow-danger" type="button" id="flow-del">حذف انتخاب</button>
+                <button class="flow-tool-action" type="button" id="flow-clear">پاک کردن بوم</button>
+              </div>
+            </div>
+            <div class="flow-tool-group">
+              <h4>نمایش</h4>
+              <div class="flow-zoom-row">
+                <button class="flow-tool-action" type="button" id="flow-zout">−</button>
+                <span id="flow-zlabel">۱۰۰٪</span>
+                <button class="flow-tool-action" type="button" id="flow-zin">+</button>
+              </div>
+              <button class="flow-tool-action" type="button" id="flow-fit">نمایش کامل</button>
+            </div>
+            <div class="flow-tool-stats" id="flow-stats"></div>
+          </aside>
+
+          <section class="flow-canvas-panel card">
+            <div class="flow-canvas-head">
+              <span>برای اتصال، از نقطه‌های کناری بلوک مبدأ به بلوک مقصد بکشید.</span>
+              <span id="flow-counts"></span>
+            </div>
+            <div class="flow-canvas" id="flow-canvas"></div>
+            <div class="flow-canvas-foot">
+              <span>برای ویرایش متن هر بلوک یا برچسب فلش، روی آن کلیک کنید.</span>
+              <span>کلید Delete برای حذف</span>
+            </div>
+          </section>
+
+          <aside class="flow-props card" id="flow-props"></aside>
+        </div>
+
+        <div class="studio-io" style="margin-top:14px">
+          <div class="card">
+            <div class="studio-io-head">
+              <label for="studio-stdin">ورودی‌های عددی آزمایشی (با فاصله یا خط جدید)</label>
+              <button class="btn btn-sm btn-outline" id="flow-use-sample" type="button">درج نمونه</button>
+            </div>
+            <textarea id="studio-stdin" dir="ltr" spellcheck="false" placeholder="مثلاً: 2 3">${esc(sampleInputs)}</textarea>
+            <p class="studio-hint">فلوچارت فقط ورودی‌های عددی می‌پذیرد. برای ارسال نهایی، داور خودکار روی همه‌ی آزمون‌های پنهان اجرا می‌شود.</p>
+          </div>
+          <div class="card">
+            <div class="studio-io-head"><b>خروجی و ردیابی گام‌به‌گام</b><span id="flow-run-badge" class="dim">آماده</span></div>
+            <pre class="studio-out code-hl" id="flow-output" dir="ltr"></pre>
+            <div class="sync-trace-box" id="flow-trace-box" hidden>
+              <h4>گام‌های اجرا (روی هر گام کلیک کنید تا بلوک آن انتخاب شود)</h4>
+              <ul class="sync-trace-list" id="flow-trace-list"></ul>
+            </div>
+          </div>
+        </div>
+      </div>`;
+
+    const propsEl = $("#flow-props");
+    const saveStateEl = $("#flow-save-state");
+    const statsEl = $("#flow-stats");
+    const countsEl = $("#flow-counts");
+    const zLabel = $("#flow-zlabel");
+    const undoBtn = $("#flow-undo");
+    const redoBtn = $("#flow-redo");
+    const stdinEl = $("#studio-stdin");
+    const stdinHl = window.CodinoCode.attachDataHighlighter(stdinEl);
+    const outEl = $("#flow-output");
+    const traceBox = $("#flow-trace-box");
+    const traceList = $("#flow-trace-list");
+    const runBadge = $("#flow-run-badge");
+    const verdictEl = $("#flow-verdict");
+    const runBtn = $("#flow-run-btn");
+    const submitBtn = $("#flow-submit-btn");
+
+    let saveTimer = 0;
+    const persistDraft = (graph) => {
+      clearTimeout(saveTimer);
+      saveStateEl.textContent = "در حال ذخیره…";
+      saveTimer = setTimeout(() => {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(graph));
+          saveStateEl.textContent = "ذخیره شد";
+        } catch {
+          saveStateEl.textContent = "ذخیره در مرورگر ممکن نشد";
+        }
+      }, 300);
     };
 
-    const refresh = () => {
-      const query = search.value.trim().toLowerCase();
-      const rows = list.filter((problem) => {
-        if (!query) return true;
-        const haystack = [
-          problem.title,
-          problem.chapter_title,
-          chapters.get(problem.chapter),
-          ...(problem.topics || []),
-        ].join(" ").toLowerCase();
-        return haystack.includes(query);
+    const canvas = new FlowchartCanvas($("#flow-canvas"), {
+      data: initialGraph,
+      strictServer: true,
+      onZoom: (z) => { zLabel.textContent = `${fa(Math.round(z * 100))}٪`; },
+      onChange: (graph, meta) => {
+        undoBtn.disabled = !meta.canUndo;
+        redoBtn.disabled = !meta.canRedo;
+        countsEl.textContent = `${fa(meta.nodes)} بلوک · ${fa(meta.edges)} اتصال`;
+        statsEl.innerHTML = `<div class="flow-stat-line"><span>بلوک‌ها</span><b>${fa(meta.nodes)}</b></div>
+          <div class="flow-stat-line"><span>اتصال‌ها</span><b>${fa(meta.edges)}</b></div>`;
+        persistDraft(graph);
+      },
+      onSelect: (sel) => renderProps(sel),
+    });
+
+    function renderProps(sel) {
+      if (!sel) {
+        propsEl.innerHTML = `
+          <div class="flow-props-empty">
+            <h3>ویژگی‌های بلوک / فلش</h3>
+            <p>روی هر بلوک کلیک کنید تا دستور آن را بنویسید، یا روی یک فلش کلیک کنید تا برچسب «بله» / «خیر» بگذارید.</p>
+          </div>`;
+        return;
+      }
+      if (sel.kind === "node") {
+        const n = sel.node;
+        const placeholderMap = { start: "شروع", end: "پایان", io: "input x  یا  print x", process: "x = x + 1", decision: "x > 0" };
+        propsEl.innerHTML = `
+          <div class="flow-prop-head">
+            <span class="flow-type-badge type-${n.type}">${esc(NODE_SPECS[n.type].label)}</span>
+            <span class="dim">${fa(sel.incoming)} ورودی · ${fa(sel.outgoing)} خروجی</span>
+          </div>
+          <label class="form-label" for="fp-type">نوع بلوک</label>
+          <select id="fp-type" class="input">
+            ${Object.entries(NODE_SPECS).map(([k, v]) => `<option value="${k}" ${n.type === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
+          </select>
+          <label class="form-label" for="fp-text">دستور / متن بلوک</label>
+          <textarea id="fp-text" class="input flow-textarea" maxlength="200" rows="3" dir="ltr" placeholder="${esc(placeholderMap[n.type] || "")}">${esc(n.text)}</textarea>
+          ${n.type === "decision" ? '<div class="flow-prop-note"><p>شرط باید دقیقاً دو فلش خروجی با برچسب‌های <b>بله</b> و <b>خیر</b> داشته باشد.</p></div>' : ""}
+          <div class="flow-prop-actions">
+            <button class="btn btn-sm btn-primary" type="button" data-prop="connect">اتصال به بلوک دیگر</button>
+            <button class="btn btn-sm btn-outline" type="button" data-prop="duplicate">کپی</button>
+            <button class="btn btn-sm btn-ghost flow-danger" type="button" data-prop="delete">حذف</button>
+          </div>`;
+        const ta = $("#fp-text", propsEl);
+        ta.addEventListener("focus", () => canvas.beginTextEdit());
+        ta.addEventListener("input", () => canvas.setNodeText(n.id, ta.value));
+        ta.addEventListener("blur", () => canvas.endTextEdit());
+        $("#fp-type", propsEl).addEventListener("change", (ev) => canvas.setNodeType(n.id, ev.target.value));
+        propsEl.querySelectorAll("[data-prop]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const act = btn.dataset.prop;
+            if (act === "connect") canvas.beginLink(n.id);
+            else if (act === "duplicate") canvas.duplicateSelected();
+            else if (act === "delete") canvas.deleteSelection();
+          });
+        });
+        return;
+      }
+
+      const e = sel.edge;
+      const fromText = sel.from?.text || NODE_SPECS[sel.from?.type]?.label || "مبدأ";
+      const toText = sel.to?.text || NODE_SPECS[sel.to?.type]?.label || "مقصد";
+      propsEl.innerHTML = `
+        <div class="flow-prop-head"><span class="flow-type-badge">اتصال جهت‌دار</span></div>
+        <div class="flow-edge-route"><span>${esc(fromText)}</span><b>←</b><span>${esc(toText)}</span></div>
+        <label class="form-label" for="fp-label">برچسب مسیر</label>
+        <input id="fp-label" class="input" maxlength="24" value="${esc(e.label)}" placeholder="بله / خیر">
+        ${sel.from?.type === "decision" ? `
+          <div class="flow-quick-labels">
+            <button class="btn btn-sm btn-outline" type="button" data-lbl="بله">بله</button>
+            <button class="btn btn-sm btn-outline" type="button" data-lbl="خیر">خیر</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-lbl="">خالی</button>
+          </div>` : ""}
+        <div class="flow-prop-actions">
+          <button class="btn btn-sm btn-outline" type="button" data-prop="reverse">معکوس کردن جهت</button>
+          <button class="btn btn-sm btn-ghost flow-danger" type="button" data-prop="delete">حذف اتصال</button>
+        </div>`;
+      const inp = $("#fp-label", propsEl);
+      inp.addEventListener("focus", () => canvas.beginTextEdit());
+      inp.addEventListener("input", () => canvas.setEdgeLabel(e.id, inp.value));
+      inp.addEventListener("blur", () => canvas.endTextEdit());
+      propsEl.querySelectorAll("[data-lbl]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          canvas.beginTextEdit();
+          canvas.setEdgeLabel(e.id, btn.dataset.lbl);
+          canvas.endTextEdit();
+          inp.value = btn.dataset.lbl;
+        });
       });
-      grid.innerHTML = rows.length
-        ? rows.map(cardHtml).join("")
-        : `<div class="studio-empty">تمرینی با این شرایط پیدا نشد. عبارت دیگری را امتحان کن.</div>`;
-      count.textContent = `${fa(rows.length)} تمرین`;
-    };
+      propsEl.querySelectorAll("[data-prop]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.prop === "reverse") canvas.reverseEdge(e.id);
+          else if (btn.dataset.prop === "delete") canvas.deleteSelection();
+        });
+      });
+    }
 
-    search.addEventListener("input", refresh);
-    refresh();
+    renderProps(null);
+    countsEl.textContent = `${fa(canvas.data.nodes.length)} بلوک · ${fa(canvas.data.edges.length)} اتصال`;
+    statsEl.innerHTML = `<div class="flow-stat-line"><span>بلوک‌ها</span><b>${fa(canvas.data.nodes.length)}</b></div>
+      <div class="flow-stat-line"><span>اتصال‌ها</span><b>${fa(canvas.data.edges.length)}</b></div>`;
+
+    view.querySelectorAll("[data-add]").forEach((btn) => {
+      btn.addEventListener("click", () => canvas.addNode(btn.dataset.add));
+    });
+    undoBtn.addEventListener("click", () => canvas.undo());
+    redoBtn.addEventListener("click", () => canvas.redo());
+    $("#flow-dup").addEventListener("click", () => canvas.duplicateSelected());
+    $("#flow-del").addEventListener("click", () => canvas.deleteSelection());
+    $("#flow-clear").addEventListener("click", () => {
+      if (canvas.data.nodes.length && confirm("تمام بلوک‌ها و اتصال‌ها پاک شوند؟")) canvas.clear();
+    });
+    $("#flow-fit").addEventListener("click", () => canvas.fit());
+    $("#flow-zin").addEventListener("click", () => canvas.zoomBy(1.15));
+    $("#flow-zout").addEventListener("click", () => canvas.zoomBy(0.85));
+    $("#flow-use-sample").addEventListener("click", () => {
+      stdinEl.value = sampleInputs;
+      stdinHl?.refresh();
+      stdinEl.focus();
+    });
+
+    function buildPayload(parseInputs) {
+      const g = canvas.getData();
+      let inputs = [];
+      if (parseInputs) {
+        const raw = normalizeDigits(stdinEl.value).trim();
+        if (raw) {
+          const tokens = raw.split(/[\s,،]+/).filter(Boolean);
+          for (const t of tokens) {
+            const num = Number(t);
+            if (!Number.isFinite(num)) throw new Error(`ورودی «${t}» عدد معتبر نیست. برای فلوچارت فقط عدد وارد کنید.`);
+            inputs.push(num);
+          }
+        }
+      }
+      return {
+        nodes: g.nodes.map((n) => ({ id: n.id, type: n.type, text: n.text })),
+        edges: g.edges.map((e) => ({ from: e.from, to: e.to, label: e.label })),
+        inputs,
+        revision: ex.revision,
+      };
+    }
+
+    function showVerdict(kind, text, showReload = false) {
+      verdictEl.hidden = false;
+      verdictEl.className = `sync-verdict ${kind}`;
+      verdictEl.innerHTML = `<span>${esc(text)}</span>${showReload ? '<button class="btn btn-sm btn-outline" type="button" id="flow-reload-btn">بارگذاری مجدد تمرین</button>' : ""}`;
+      $("#flow-reload-btn", verdictEl)?.addEventListener("click", () => location.reload());
+    }
+
+    let busy = false;
+    async function executeFlow(mode) {
+      if (busy) return;
+      let payload;
+      try { payload = buildPayload(mode === "run"); } catch (err) { showVerdict("err", err.message); return; }
+      busy = true;
+      runBtn.disabled = true;
+      submitBtn.disabled = true;
+      runBadge.textContent = mode === "run" ? "در حال اجرا…" : "در حال داوری…";
+      verdictEl.hidden = true;
+      try {
+        const res = await api(`/api/exercise/${encodeURIComponent(exerciseId)}/${mode}`, { method: "POST", body: payload });
+        if (mode === "run") {
+          const outs = Array.isArray(res.outputs) ? res.outputs : [];
+          outEl.innerHTML = outs.length ? window.CodinoCode.highlightData(outs.map(String).join("\n")) : esc("(خروجی چاپ نشد)");
+          const steps = Array.isArray(res.steps) ? res.steps : [];
+          canvas.setTracedNodes(steps.map((s) => s[0]));
+          if (steps.length) {
+            traceBox.hidden = false;
+            traceList.innerHTML = steps.map(([nid, note], idx) => {
+              const node = canvas.data.nodes.find((u) => u.id === nid);
+              const label = node ? (node.text || NODE_SPECS[node.type]?.label || nid) : nid;
+              return `<li data-trace-node="${esc(nid)}">
+                <span class="sync-trace-step-n">${fa(idx + 1)}</span>
+                <span>${esc(label)}</span>
+                ${note ? `<span class="sync-trace-note" style="margin-inline-start:auto">${esc(note)}</span>` : ""}
+              </li>`;
+            }).join("");
+            traceList.querySelectorAll("[data-trace-node]").forEach((li) => {
+              li.addEventListener("click", () => canvas.select({ kind: "node", id: li.dataset.traceNode }));
+            });
+          } else {
+            traceBox.hidden = true;
+          }
+          const sameInput = normalizeDigits(stdinEl.value).trim() === normalizeDigits(sampleInputs).trim();
+          const expectedStr = (ex.sample?.outputs || []).map(String).join("\n").trim();
+          const actualStr = outs.map(String).join("\n").trim();
+          if (sameInput && expectedStr && actualStr === expectedStr) {
+            runBadge.textContent = "✓ منطبق با نمونه";
+            showVerdict("ok", "اجرای آزمایشی موفق بود و خروجی با نمونه مطابقت دارد. حالا می‌توانید «ارسال و داوری نهایی» را بزنید.");
+          } else {
+            runBadge.textContent = "اجرا شد";
+            showVerdict("info", `اجرای آزمایشی در ${fa(steps.length)} گام انجام شد.`);
+          }
+        } else {
+          if (res.passed) {
+            runBadge.textContent = "✓ پذیرفته شد";
+            showVerdict("ok", "آفرین! فلوچارت شما در همه‌ی آزمون‌های پنهان و نمونه قبول شد و در پیشرفت شما ثبت شد.");
+            toast("پاسخ درست!", "تمرین با موفقیت حل و ثبت شد.", "success", 4500);
+          } else {
+            runBadge.textContent = "✗ نادرست";
+            showVerdict("err", "فلوچارت روی همه‌ی آزمون‌ها خروجی درست نداد. حالت‌های مرزی و شرط‌ها را با «اجرای آزمایشی» بررسی کنید.");
+          }
+        }
+      } catch (err) {
+        runBadge.textContent = "خطا";
+        outEl.textContent = err.message;
+        showVerdict("err", err.message, err.status === 409);
+      } finally {
+        busy = false;
+        runBtn.disabled = false;
+        submitBtn.disabled = false;
+      }
+    }
+
+    runBtn.addEventListener("click", () => executeFlow("run"));
+    submitBtn.addEventListener("click", () => executeFlow("submit"));
   }
 
-  function formatSection(title, value) {
-    if (!value) return "";
-    return `<h3>${esc(title)}</h3><div class="studio-statement">${safeHtml(value)}</div>`;
-  }
+  // =========================================================================
+  // Server C++ Studio (Judge0 via /api/cpp/* + JSCPP local fallback + full VS Code editor)
+  // =========================================================================
+  function renderCppWorkspace(exerciseId, ex) {
+    document.title = `${ex.title} | کارگاه C++ Codino`;
+    if (subTitle) subTitle.textContent = "کارگاه کد C++";
+    const storageKey = `codino:cpp:${ex.owner}:${exerciseId}`;
+    const sampleInput = formatScalarList(ex.sample?.inputs || []);
+    const sampleOutput = formatScalarList(ex.sample?.outputs || []);
 
-  function renderWorkspace(problem) {
-    document.title = `${problem.title} | کارگاه کدنویسی Codino`;
-    const samples = Array.isArray(problem.samples) ? problem.samples : [];
-    const firstSample = samples[0] || { input: "", output: "" };
-    const chapterTitle = problem.chapter_title || chapters.get(problem.chapter) || "";
-    const starter = problem.starter_cpp || DEFAULT_CPP;
-    const storageKey = `codino:studio:${problem.id}`;
-    const problemUrl = `index.html#/problem/${encodeURIComponent(problem.id)}`;
+    let initialCode = DEFAULT_CPP;
+    let initialStdin = sampleInput;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (saved && typeof saved.code === "string" && saved.code.trim()) initialCode = saved.code;
+      if (saved && typeof saved.stdin === "string") initialStdin = saved.stdin;
+    } catch { /* ignore */ }
 
     view.innerHTML = `
       <div class="studio-head-row">
         <div class="studio-head">
-          <a class="studio-kicker" href="studio.html" style="text-decoration:none">→ همه‌ی تمرین‌های کارگاه</a>
-          <h1>${esc(problem.title)}</h1>
-          <p>کد C++ را این‌جا بنویس و همان‌جا اجرا کن؛ برای ثبت پاسخ و داوری کامل به صفحه‌ی تمرین برو.</p>
+          <a class="studio-kicker" href="/#/problems" style="text-decoration:none">→ همه‌ی تمرین‌ها</a>
+          <h1>${esc(ex.title)}</h1>
+          <div class="row" style="margin-top:6px">
+            <span class="studio-badge">${esc(ex.category)}</span>
+            <span class="sync-status-pill ${ex.remote ? "ok" : "warn"}">${ex.remote ? "کامپایلر آنلاین (Judge0) فعال" : "اجرای محلی مرورگر (JSCPP)"}</span>
+            <span class="dim" style="font-size:.78rem">نسخه ${fa(ex.revision)}</span>
+          </div>
         </div>
       </div>
-      <div class="studio-workspace">
+
+      <div id="cpp-verdict-banner" hidden></div>
+
+      <div class="studio-workspace" style="margin-top:12px">
         <article class="card studio-brief">
           <div class="studio-badges">
-            <span class="studio-badge">${esc(chapterTitle)}</span>
-            <span class="studio-badge ${esc(problem.difficulty || "")}">${esc(problem.difficulty_label || problem.difficulty || "")}</span>
-            ${(problem.topics || []).length ? `<span class="studio-badge gray">${esc((problem.topics || []).slice(0, 2).join(" · "))}</span>` : ""}
+            <span class="studio-badge">${esc(ex.category)}</span>
+            <span class="studio-badge gray">C++</span>
           </div>
-          <div class="studio-statement" id="studio-statement">${safeHtml(problem.statement)}</div>
-          ${formatSection("ورودی", problem.input_format)}
-          ${formatSection("خروجی", problem.output_format)}
-          ${formatSection("محدودیت‌ها", problem.constraints)}
-          ${samples.length ? `<h3>نمونه‌ها</h3>${samples.map((sample, index) => `
-            <div class="studio-sample">
-              <b>نمونه ${fa(index + 1)}</b>
-              <span>ورودی</span><pre dir="ltr">${esc(sample.input)}</pre>
-              <span>خروجی</span><pre dir="ltr">${esc(sample.output)}</pre>
-            </div>`).join("")}` : ""}
-          ${(problem.hints || []).length ? `<details><summary>راهنمای کوچک</summary><ul>${problem.hints.map((hint) => `<li>${esc(hint)}</li>`).join("")}</ul></details>` : ""}
-          <details><summary>راهنمای اجرای مرورگری</summary>
-            <p>در ورودی، داده‌ها را به ترتیب بنویس. اجرای C++ در مرورگر با JSCPP برای مبانی، آرایه‌های ساده و تابع‌هاست؛ STL کامل، struct و class پشتیبانی نمی‌شوند. با Ctrl + Enter هم می‌توانی برنامه را اجرا کنی.</p>
+          <div class="studio-statement" style="margin-top:12px">${esc(ex.body)}</div>
+          <h3>ورودی نمونه</h3>
+          <pre class="code-hl" dir="ltr">${window.CodinoCode.highlightData(sampleInput || "(بدون ورودی)")}</pre>
+          <h3>خروجی نمونه</h3>
+          <pre class="code-hl" dir="ltr">${window.CodinoCode.highlightData(sampleOutput)}</pre>
+          ${ex.remote ? "" : `<details open><summary>نکته‌ی اجرای محلی</summary>
+            <p>در حال حاضر کامپایلر آنلاین Judge0 در پنل مدیریت تنظیم نشده است؛ بنابراین کد شما به صورت محلی با JSCPP در مرورگر اجرا می‌شود (امکانات پایه‌ی C++). برای داوری نهایی سمت سرور، مدیر باید نشانی Judge0 را در پنل مدیریت ثبت کند.</p>
+          </details>`}
+          <details><summary>میان‌برهای ویرایشگر</summary>
+            <p><b>Ctrl + Space</b>: نمایش پیشنهادهای کد · <b>Ctrl + Enter</b>: اجرای کد · <b>Ctrl + S</b>: ذخیره پیش‌نویس · <b>Tab / Shift + Tab</b>: تودرتویی هوشمند.</p>
           </details>
           <div class="studio-brief-links">
-            <a href="${problemUrl}">رفتن به صفحه‌ی تمرین برای ارسال پاسخ ←</a>
-            <a href="index.html#/problems">بانک تمرین‌ها</a>
+            <a href="/#/problems">بازگشت به بانک تمرین‌ها</a>
+            <a href="/#/dashboard">داشبورد پیشرفت</a>
           </div>
         </article>
 
         <section class="studio-pane" aria-label="ویرایشگر و اجرای کد">
           <div class="card studio-editor-card">
+            <div class="studio-toolbar-mini">
+              <span class="dim" style="font-size:.74rem;padding-inline:4px">ویرایشگر C++ (پیشنهاد کد: Ctrl+Space)</span>
+              <div class="editor-tools">
+                <button class="tool-btn" id="st-font-down" type="button" title="کوچک‌تر کردن فونت">A−</button>
+                <button class="tool-btn" id="st-font-up" type="button" title="بزرگ‌تر کردن فونت">A+</button>
+                <button class="tool-btn" id="st-copy" type="button" title="کپی کد">⎘</button>
+                <button class="tool-btn" id="st-clear" type="button" title="پاک کردن کد">✕</button>
+              </div>
+            </div>
             <div class="studio-editor" id="studio-editor"></div>
             <div class="studio-actions">
-              <button class="btn btn-primary" id="studio-run" type="button">▶ اجرای کد</button>
-              <button class="btn btn-outline" id="studio-reset" type="button">بازنشانی کد</button>
+              <button class="btn btn-outline" id="studio-run" type="button">▶ اجرای کد</button>
+              <button class="btn btn-primary" id="studio-submit" type="button">ارسال و داوری نهایی</button>
+              <button class="btn btn-ghost btn-sm" id="studio-reset" type="button">بازنشانی کد</button>
               <span class="studio-save" id="studio-save" role="status"></span>
-              <a class="btn btn-outline" href="${problemUrl}">ارسال پاسخ</a>
             </div>
           </div>
           <div class="studio-io">
@@ -156,119 +562,198 @@ int main() {
                 <label for="studio-stdin">ورودی (stdin)</label>
                 <button class="btn btn-sm btn-outline" id="studio-use-sample" type="button">درج نمونه</button>
               </div>
-              <textarea id="studio-stdin" dir="ltr" spellcheck="false" autocomplete="off" aria-label="ورودی برنامه"></textarea>
-              <p class="studio-hint">چند ورودی را با فاصله یا خط جدید وارد کن؛ دقیقاً همان‌طور که برنامه با cin می‌خواند.</p>
+              <textarea id="studio-stdin" dir="ltr" spellcheck="false" autocomplete="off">${esc(initialStdin)}</textarea>
+              <p class="studio-hint">داده‌ها را با فاصله یا خط جدید وارد کنید (کلید میان‌بر اجرا: Ctrl+Enter).</p>
             </div>
             <div class="card">
               <div class="studio-io-head"><b>خروجی</b><span id="studio-verdict" role="status"></span></div>
-              <pre class="studio-out" id="studio-output" dir="ltr"></pre>
-              <p class="studio-hint">اجرای این‌جا آزمایشی است؛ نمره و ثبت حل در صفحه‌ی تمرین انجام می‌شود.</p>
+              <pre class="studio-out code-hl" id="studio-output" dir="ltr"></pre>
+              <p class="studio-hint">${ex.remote ? "اجرا و داوری کامل روی سرور کامپایلر انجام می‌شود." : "اجرای آزمایشی روی مرورگر انجام می‌شود."}</p>
             </div>
           </div>
         </section>
       </div>`;
 
-    const runButton = $("#studio-run");
-    const resetButton = $("#studio-reset");
-    const sampleButton = $("#studio-use-sample");
+    const runBtn = $("#studio-run");
+    const submitBtn = $("#studio-submit");
+    const resetBtn = $("#studio-reset");
+    const sampleBtn = $("#studio-use-sample");
     const saveState = $("#studio-save");
-    const stdin = $("#studio-stdin");
-    const output = $("#studio-output");
-    const verdict = $("#studio-verdict");
+    const stdinEl = $("#studio-stdin");
+    const stdinHl = window.CodinoCode.attachDataHighlighter(stdinEl);
+    const outEl = $("#studio-output");
+    const verdictMini = $("#studio-verdict");
+    const banner = $("#cpp-verdict-banner");
 
-    let initialCode = starter;
-    let initialStdin = String(firstSample.input || "");
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-      if (saved && typeof saved.code === "string") initialCode = saved.code;
-      if (saved && typeof saved.stdin === "string") initialStdin = saved.stdin;
-    } catch { /* ignore broken drafts */ }
-    stdin.value = initialStdin;
-    saveState.textContent = "پیش‌نویس در همین مرورگر ذخیره می‌شود";
-
+    saveState.textContent = "ذخیره محلی فعال";
     let timer = 0;
-    const persist = () => {
+    const persist = (immediate = false) => {
       clearTimeout(timer);
-      timer = setTimeout(() => {
+      const doSave = () => {
         try {
-          localStorage.setItem(storageKey, JSON.stringify({ code: editor.getValue(), stdin: stdin.value }));
+          localStorage.setItem(storageKey, JSON.stringify({ code: editor.getValue(), stdin: stdinEl.value }));
           saveState.textContent = "ذخیره شد";
         } catch {
-          saveState.textContent = "ذخیره در مرورگر انجام نشد";
+          saveState.textContent = "ذخیره نشد";
         }
-      }, 320);
+      };
+      if (immediate) doSave();
+      else timer = setTimeout(doSave, 300);
     };
 
     const editor = window.CodinoCode.mountEditor($("#studio-editor"), {
       value: initialCode,
-      onChange: () => { persist(); verdict.textContent = ""; },
-      onRun: () => run(),
+      language: "cpp",
+      fontSize: store.fontSize,
+      runtimeLabel: ex.remote ? "Judge0" : "JSCPP",
+      onChange: () => { persist(); verdictMini.textContent = ""; },
+      onRun: () => runOrSubmit("run"),
+      onSave: () => { persist(true); toast("پیش‌نویس ذخیره شد", "", "success", 1800); },
     });
-    stdin.addEventListener("input", () => { verdict.textContent = ""; persist(); });
+    stdinEl.addEventListener("input", () => { verdictMini.textContent = ""; persist(); });
+
+    $("#st-font-up").addEventListener("click", () => {
+      const next = Math.min(22, editor.getFontSize() + 1);
+      store.fontSize = next;
+      editor.setFontSize(next);
+    });
+    $("#st-font-down").addEventListener("click", () => {
+      const next = Math.max(11, editor.getFontSize() - 1);
+      store.fontSize = next;
+      editor.setFontSize(next);
+    });
+    $("#st-copy").addEventListener("click", () => copyText(editor.getValue(), "کد کپی شد"));
+    $("#st-clear").addEventListener("click", () => {
+      if (confirm("کل کد پاک شود؟")) { editor.setValue(""); editor.focus(); persist(true); }
+    });
+
+    function showBanner(kind, text, reload = false) {
+      banner.hidden = false;
+      banner.className = `sync-verdict ${kind}`;
+      banner.innerHTML = `<span>${esc(text)}</span>${reload ? '<button class="btn btn-sm btn-outline" type="button" id="cpp-reload">تازه‌سازی صفحه</button>' : ""}`;
+      $("#cpp-reload", banner)?.addEventListener("click", () => location.reload());
+    }
+
+    async function pollCppJob(jobId) {
+      for (let i = 0; i < 160; i += 1) {
+        await sleep(750);
+        const res = await api(`/api/cpp-result/${encodeURIComponent(jobId)}`);
+        if (!res.pending) return res;
+      }
+      throw new Error("زمان انتظار برای دریافت نتیجه از کامپایلر به پایان رسید.");
+    }
 
     let busy = false;
-    async function run() {
+    async function runOrSubmit(mode) {
       if (busy) return;
       const code = editor.getValue();
-      if (!code.trim()) {
-        verdict.textContent = "ابتدا کد را بنویس.";
+      if (!code.trim()) { showBanner("warn", "ابتدا کد C++ را بنویسید."); return; }
+      if (!ex.remote && mode === "submit") {
+        showBanner("warn", "کامپایلر آنلاین (Judge0) در پنل مدیریت تنظیم نشده است؛ برای تست محلی روی نمونه، دکمه‌ی «اجرای کد» را بزنید.");
         return;
       }
+
       busy = true;
-      runButton.disabled = true;
-      resetButton.disabled = true;
-      verdict.textContent = "در حال اجرا…";
-      output.textContent = "";
+      runBtn.disabled = true;
+      submitBtn.disabled = true;
+      resetBtn.disabled = true;
+      banner.hidden = true;
+      verdictMini.textContent = mode === "run" ? "در حال اجرا…" : "در حال داوری…";
+      outEl.textContent = "";
+
       try {
-        const result = await window.CodinoCode.runCpp(code, stdin.value);
-        if (result.ok) {
-          output.textContent = result.stdout || "برنامه چیزی چاپ نکرد.";
-          const expected = String(firstSample.output || "").replace(/\r\n/g, "\n").trim();
-          const actual = String(result.stdout || "").replace(/\r\n/g, "\n").trim();
-          const sameInput = stdin.value.trim() === String(firstSample.input || "").trim();
-          verdict.textContent = expected && sameInput && actual === expected
-            ? "✓ خروجی با نمونه مطابقت دارد"
-            : "اجرا شد";
+        if (ex.remote) {
+          const { job } = await api(`/api/cpp/${encodeURIComponent(exerciseId)}/${mode}`, {
+            method: "POST",
+            body: { revision: ex.revision, code, stdin: mode === "run" ? stdinEl.value : "" },
+          });
+          const res = await pollCppJob(job);
+          if (mode === "run") {
+            if (res.ok) {
+              const out = res.stdout || "";
+              const diag = res.diagnostic ? `\n--- stderr ---\n${res.diagnostic}` : "";
+              outEl.innerHTML = window.CodinoCode.highlightData((out || "(برنامه چیزی چاپ نکرد)") + diag);
+              const matchSample = stdinEl.value.trim() === sampleInput.trim() && sampleOutput && out.trim() === sampleOutput.trim();
+              verdictMini.textContent = matchSample ? "✓ منطبق با نمونه" : "اجرا شد";
+              showBanner(matchSample ? "ok" : "info", matchSample ? "خروجی با نمونه مطابقت دارد." : "اجرا روی سرور با موفقیت انجام شد.");
+            } else {
+              outEl.textContent = [res.error, res.diagnostic].filter(Boolean).join("\n\n");
+              verdictMini.textContent = "خطا";
+              showBanner("err", res.error || "اجرا ناموفق بود.");
+            }
+          } else if (res.passed) {
+            verdictMini.textContent = "✓ پذیرفته شد";
+            outEl.textContent = "همه‌ی آزمون‌ها با موفقیت پاس شدند.";
+            showBanner("ok", "آفرین! پاسخ شما در تمام آزمون‌ها پذیرفته شد و در کارنامه ثبت گردید.");
+            toast("پاسخ درست!", "تمرین با موفقیت حل شد.", "success", 4500);
+          } else {
+            verdictMini.textContent = "✗ ناموفق";
+            outEl.textContent = [res.error, res.diagnostic].filter(Boolean).join("\n\n");
+            showBanner("err", res.error || "پاسخ در همه آزمون‌ها درست نبود.");
+          }
         } else {
-          output.textContent = [result.error, result.diagnostic].filter(Boolean).join("\n");
-          verdict.textContent = "اجرا ناموفق بود";
+          const result = await window.CodinoCode.runCpp(code, stdinEl.value);
+          if (result.ok) {
+            const actual = String(result.stdout || "").replace(/\r\n/g, "\n").trim();
+            outEl.innerHTML = result.stdout ? window.CodinoCode.highlightData(result.stdout) : esc("(برنامه چیزی چاپ نکرد)");
+            const sameInput = stdinEl.value.trim() === sampleInput.trim();
+            const matched = sameInput && sampleOutput && actual === sampleOutput.trim();
+            verdictMini.textContent = matched ? "✓ منطبق با نمونه" : "اجرا شد";
+            showBanner(matched ? "ok" : "info", matched ? "خروجی محلی با نمونه مطابقت دارد." : "کد به صورت محلی اجرا شد.");
+          } else {
+            outEl.textContent = [result.error, result.diagnostic].filter(Boolean).join("\n\n");
+            verdictMini.textContent = "خطا";
+            showBanner("err", result.error || "اجرای محلی ناموفق بود.");
+          }
         }
       } catch (err) {
-        output.textContent = String((err && err.message) || err);
-        verdict.textContent = "اجرا ناموفق بود";
+        outEl.textContent = err.message;
+        verdictMini.textContent = "خطا";
+        showBanner("err", err.message, err.status === 409);
       } finally {
         busy = false;
-        runButton.disabled = false;
-        resetButton.disabled = false;
+        runBtn.disabled = false;
+        submitBtn.disabled = false;
+        resetBtn.disabled = false;
       }
     }
 
-    runButton.addEventListener("click", run);
-    resetButton.addEventListener("click", () => {
-      if (!confirm("کد فعلی با قالب اولیه جایگزین شود؟")) return;
-      editor.setValue(starter);
-      verdict.textContent = "";
+    runBtn.addEventListener("click", () => runOrSubmit("run"));
+    submitBtn.addEventListener("click", () => runOrSubmit("submit"));
+    resetBtn.addEventListener("click", () => {
+      if (confirm("کد فعلی با قالب اولیه جایگزین شود؟")) {
+        editor.setValue(DEFAULT_CPP);
+        persist(true);
+      }
+    });
+    sampleBtn.addEventListener("click", () => {
+      stdinEl.value = sampleInput;
+      stdinHl?.refresh();
       persist();
+      stdinEl.focus();
     });
-    sampleButton.addEventListener("click", () => {
-      stdin.value = String(firstSample.input || "");
-      verdict.textContent = "";
-      persist();
-      stdin.focus();
-    });
-    window.addEventListener("pagehide", () => {
-      try { localStorage.setItem(storageKey, JSON.stringify({ code: editor.getValue(), stdin: stdin.value })); } catch { /* ignore */ }
-    });
+  }
+
+  async function loadExercise(exerciseId) {
+    if (!exerciseId) {
+      renderError("تمرین انتخاب نشده است", "از بانک تمرین‌ها یک تمرین را انتخاب کنید تا کارگاه باز شود.");
+      return;
+    }
+    view.innerHTML = '<div class="studio-loading">در حال دریافت اطلاعات تمرین از سرور…</div>';
+    try {
+      const ex = await api(`/api/exercise/${encodeURIComponent(exerciseId)}`);
+      if (ex.mode === "flow") renderFlowWorkspace(exerciseId, ex);
+      else renderCppWorkspace(exerciseId, ex);
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) renderAuthRequired(exerciseId, err.message);
+      else renderError("تمرین بارگذاری نشد", err.message);
+    }
   }
 
   function boot() {
     initTheme($("#theme-toggle"));
     if (!view) return;
-    const requestedId = resolveRequestedId();
-    const detail = requestedId ? details[requestedId] : null;
-    const problem = detail && detail.problem ? detail.problem : null;
-    if (problem) renderWorkspace(problem);
-    else renderPicker();
+    loadExercise(resolveExerciseId());
   }
 
   boot();
